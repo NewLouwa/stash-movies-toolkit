@@ -1,0 +1,2185 @@
+"""Movies - the server half: lookups, saving, and background runs.
+
+Stash serves its pages with a Content-Security-Policy whose connect-src is
+'self', so the plugin's page cannot call another site itself ("Failed to
+fetch", user report on 0.1.0). Everything that reaches outside Stash runs
+here, and since 0.3.0 so does the saving, so the same code serves "Run here"
+(the page calls one movie at a time through runPluginOperation) and "Run in
+the background" (a Stash task that goes on after the browser is closed).
+
+Outside Stash, two things only, each to a fixed host: ThePornDB's movie and
+scene endpoints (the path is checked) and Adult Empire's title search. This
+is not a way to fetch anything else. Standard library only, so it runs on
+any Stash with Python 3.6 or later.
+
+The rules here mirror Movies.js (scene numbers, what a movie lacks, what a
+scene keeps); scripts/test_movies.js runs the same cases against both.
+"""
+import errno
+import html
+import http.client
+import os
+import json
+import re
+import socket
+import ssl
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PLUGIN_ID = "Movies"
+# The page asks for it (ping) and says "update the server part" when this
+# copy is older than the page: Stash can serve a new page with an old .py
+# (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
+PLUGIN_VERSION = "1.12.0"
+# What this plugin keeps in Suite Data's store when that plugin is
+# installed (Stash.sd_read); everything else stays in the plugin config.
+DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
+API = "https://api.theporndb.net"
+AE = "https://www.adultempire.com"
+UA = "Mozilla/5.0 (stash-movies-plugin)"
+LOG_MAX = 40
+FULL_SEC = 70 * 60
+# 1.3.0: the scan (a Stash task) keeps what it found here, in the plugin's
+# own folder, for the page to pull (Scenes Toolkit's results file)
+RESULTS = "results.json"
+LOOK_DAYS = 14            # a movie scanned since is skipped unless asked again
+CACHE_V = 4               # the page's CACHE_V: a look-up's shape
+STOP_EVERY = 3            # a run reads the user's Stop at most this often (seconds)
+# what encodeURIComponent leaves in a title: letters, digits, %xx and -_.!~*'()
+PATH_OK = re.compile(r"^/(movies|scenes)(/[A-Za-z0-9._~%!*'()-]+)?(\?[A-Za-z0-9._~%&=+!*'()-]*)?$")
+SRC_NAME = {"adm": "Adult DVD Marketplace", "afdb": "Adult Film Database", "stashdb": "StashDB", "ade": "Adult Empire", "data18": "data18", "iafd": "IAFD", "tpdb": "ThePornDB", "name": "file names"}
+SRC_ORDER = ["adm", "afdb", "ade", "data18", "iafd", "tpdb"]
+# Tags Toolkit (another plugin here) parks unused tags under its own "Unused"
+# tag and makes group and category tags whose description starts with this.
+# A match must not quietly add those back and undo its clean-up (audit A5).
+ORG_MARK = "Made by Tag Atlas"
+PARKED_UNDER = "Unused"
+
+
+def answer(output=None, error=None):
+    sys.stdout.write(json.dumps({"output": output, "error": error}))
+    sys.stdout.flush()
+
+
+def say(level, msg):
+    # Stash's plugin log protocol: \x01 + level + \x02 + text, on stderr;
+    # level "p" is a task's progress, 0..1
+    sys.stderr.write("\x01%s\x02%s\n" % (level, msg))
+    sys.stderr.flush()
+
+
+# ═══ Calls to sites outside Stash: IPv4 first, one retry, plain reasons ═════
+# 2026-11-19 (a Stash in Docker with no IPv6 route): a site such as
+# stashdb.org has IPv6 and IPv4 addresses. Python's own connect tries them
+# in the resolver's order, IPv6 first, and since 3.11 raises the FIRST
+# failure, so when the IPv4 connect timed out (a busy uplink) the page said
+# "Network unreachable" (the instant IPv6 one) and hid what really failed.
+# Every call to the internet goes through net_open: IPv4 first (IPv6 only
+# when this machine can route it, or the name has nothing else), at most
+# NET_CONNECT seconds per address, one retry after NET_PAUSE when the
+# connection failed and the call is safe to repeat, and net_why for the
+# words. A handler of its own rather than a patched socket.getaddrinfo for
+# the whole process: Stash's own GraphQL (often localhost / ::1) keeps
+# Python's behaviour, and a test's stubbed sockets cannot leak into other
+# calls. The same copy in every toolkit that calls outside (check_shared.py
+# NET_PY_SHARED).
+NET_CONNECT = 15          # seconds one address may take to connect
+NET_PAUSE = 2             # seconds before the one retry
+NET_STATE = {}            # this process's answer to "can IPv6 be routed"
+# a global IPv6 address only for the route look-up (nothing is sent to it)
+NET_V6_PROBE = ("2001:4860:4860::8888", 53)
+# the failures a second try may get past: a busy or dropped connection
+NET_AGAIN = ("connect", "slow", "dns-again", "route", "reset")
+NET_WORDS = {
+    "connect": "connecting timed out; the Stash server's internet connection looks busy or down",
+    "slow": "it did not answer in time; the Stash server's internet connection, or the site, looks busy",
+    "dns-again": "its name could not be looked up (DNS) just now; the Stash server's internet connection or DNS looks down",
+    "dns": "its name could not be looked up (DNS)",
+    "route": "there is no network route to it; the Stash server's internet connection looks down",
+    "refused": "the connection was refused",
+    "reset": "the connection was cut off",
+    "tls": "the secure connection (TLS) failed",
+    "answer": "its answer could not be read",
+}
+
+
+def net_v6_route():
+    """Whether this machine can route IPv6 at all, asked once per process:
+    a UDP socket's connect only looks the route up, nothing is sent."""
+    if "v6" not in NET_STATE:
+        s = None
+        try:
+            s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s.connect(NET_V6_PROBE)
+            NET_STATE["v6"] = True
+        except (OSError, AttributeError, ValueError):
+            NET_STATE["v6"] = False
+        finally:
+            if s is not None:
+                s.close()
+    return NET_STATE["v6"]
+
+
+def net_order(infos):
+    """getaddrinfo's answers, IPv4 first; IPv6 kept only when this machine
+    can route it or the name has no IPv4 address."""
+    v4 = [i for i in infos if i[0] == socket.AF_INET]
+    v6 = [i for i in infos if i[0] == socket.AF_INET6]
+    rest = [i for i in infos if i[0] not in (socket.AF_INET, socket.AF_INET6)]
+    return v4 + (v6 if not v4 or net_v6_route() else []) + rest
+
+
+def net_connect(address, timeout=None, source_address=None):
+    """socket.create_connection in net_order's order, NET_CONNECT at most
+    per address. The error raised is the first address's (IPv4's): the one
+    that says what really failed."""
+    host, port = address[0], address[1]
+    wait = timeout if isinstance(timeout, (int, float)) else socket.getdefaulttimeout()
+    errors = []
+    for fam, kind, proto, _name, addr in net_order(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)):
+        s = None
+        try:
+            s = socket.socket(fam, kind, proto)
+            s.settimeout(min(wait, NET_CONNECT) if wait else NET_CONNECT)
+            if source_address:
+                s.bind(source_address)
+            s.connect(addr)
+            s.settimeout(wait)
+            return s
+        except OSError as e:
+            errors.append(e)
+            if s is not None:
+                s.close()
+    if errors:
+        raise errors[0]
+    raise OSError("no address for %s" % host)
+
+
+class NetHTTP(http.client.HTTPConnection):
+    def __init__(self, *a, **k):
+        http.client.HTTPConnection.__init__(self, *a, **k)
+        self._create_connection = net_connect
+
+
+class NetHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *a, **k):
+        http.client.HTTPSConnection.__init__(self, *a, **k)
+        self._create_connection = net_connect
+
+
+class NetHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(NetHTTP, req)
+
+
+class NetHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(NetHTTPS, req, context=self._context)
+
+
+def net_opener(context=None, *handlers):
+    """urllib's opener with net_connect underneath (build_opener leaves out
+    its own HTTP and HTTPS handlers when these are given)."""
+    return urllib.request.build_opener(NetHTTPHandler(), NetHTTPSHandler(context=context), *handlers)
+
+
+def net_safe(req):
+    """A call that may be sent again: a GET or HEAD, or a GraphQL query
+    (not a mutation) sent by POST. A write is never sent twice."""
+    m = req.get_method()
+    if m in ("GET", "HEAD"):
+        return True
+    if m != "POST" or not req.data:
+        return False
+    try:
+        q = json.loads(req.data.decode("utf-8")).get("query")
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return False
+    return isinstance(q, str) and not re.match(r"\s*mutation\b", q)
+
+
+def net_kind(e):
+    """What failed, as one of NET_WORDS' keys (None for an HTTP answer).
+    urllib wraps what failed while connecting and sending in a URLError;
+    a timeout waiting for the answer comes bare."""
+    if isinstance(e, urllib.error.HTTPError):
+        return None
+    wrapped = isinstance(e, urllib.error.URLError)
+    r = e.reason if wrapped else e
+    if isinstance(r, str):
+        return "connect" if "timed out" in r else "other"
+    if isinstance(r, socket.timeout) or (isinstance(r, OSError) and r.errno == errno.ETIMEDOUT):
+        return "connect" if wrapped else "slow"
+    if isinstance(r, socket.gaierror):
+        return "dns-again" if r.errno == getattr(socket, "EAI_AGAIN", -3) else "dns"
+    if isinstance(r, ssl.SSLError) or isinstance(r, ssl.CertificateError):
+        return "tls"
+    if isinstance(r, ConnectionRefusedError):
+        return "refused"
+    if isinstance(r, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, http.client.RemoteDisconnected)):
+        return "reset"
+    if isinstance(r, OSError) and r.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, getattr(errno, "ENETDOWN", -1)):
+        return "route"
+    if isinstance(r, ValueError):
+        return "answer"
+    return "other"
+
+
+def net_why(name, e):
+    """"<name> could not be reached from the Stash server: <what failed, in
+    plain words> (<the raw error, short>)"."""
+    if isinstance(e, urllib.error.HTTPError):
+        return "%s answered %s" % (name, e.code)
+    r = e.reason if isinstance(e, urllib.error.URLError) else e
+    raw = re.sub(r"\s+", " ", str(r) or type(r).__name__).strip()[:80]
+    if getattr(e, "net_tries", 1) > 1:
+        raw = "tried twice; " + raw
+    return "%s could not be reached from the Stash server: %s (%s)" % (name, NET_WORDS.get(net_kind(e), "the connection failed"), raw)
+
+
+def net_open(req, timeout, context=None, retry=None, opener=None):
+    """urlopen for a site outside Stash, through net_connect, asked once
+    more after NET_PAUSE when the connection failed in a way a second try
+    may get past and the call is safe to repeat (net_safe, unless `retry`
+    says). An HTTP answer (404, 401, 429...) is raised as it came, never
+    asked again here. A failure after the retry carries net_tries = 2 for
+    net_why."""
+    again = net_safe(req) if retry is None else retry
+    op = opener or net_opener(context)
+    for n in (1, 2):
+        try:
+            return op.open(req, timeout=timeout)
+        except urllib.error.HTTPError:
+            raise
+        except OSError as e:          # a URLError, a timeout, a reset
+            if n == 2 or not again or net_kind(e) not in NET_AGAIN:
+                if n == 2:
+                    e.net_tries = 2
+                raise
+            time.sleep(NET_PAUSE)
+
+
+# ═══ Pure (tested from scripts/test_movies.js, same cases as the page) ═══════
+
+def lc(s):
+    return str(s if s is not None else "").strip().lower()
+
+
+def norm(s):
+    return re.sub(r"[^a-z0-9]+", "", lc(s).replace("&", "and"))
+
+
+def fold(s):
+    return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
+
+
+
+ADM = "https://www.adultdvdmarketplace.com"
+DISC_SUFFIX = re.compile(r"\s*\(\s*\d+\s*(?:disc|disk|dvd)s?\s*(?:set)?\s*\)\s*$", re.I)
+
+
+def catalog_link(url):
+    m = re.fullmatch(r"https?://(?:www\.)?adultdvdmarketplace\.com/(?:dvd_view_(\d+)\.html|xcart/adult_dvd/dvd_view\.php\?adult_dvd_id=(\d+))(?:[&#?].*)?", url, re.I)
+    if m:
+        ident = m.group(1) or m.group(2)
+        return {"src": "adm", "key": "adm:" + ident, "url": ADM + "/dvd_view_" + ident + ".html"}
+    m = re.fullmatch(r"https?://(?:www\.)?adultfilmdatabase\.com/video/([a-z0-9._~%/-]+)(?:[?#].*)?", url, re.I)
+    if m:
+        return {"src": "afdb", "key": "afdb:" + m.group(1).lower().rstrip("/"), "url": url}
+
+
+def adm_page(url):
+    req = urllib.request.Request(url)
+    with net_open(req, 15, retry=False) as response:
+        return response.read(3000000).decode("utf-8", "replace")
+
+
+def clean_markup(value):
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", value)).split())
+
+
+def adm_items(page):
+    found = {}
+    for href, label in re.findall(r'<a\b[^>]*\bhref="([^"]+)"[^>]*>(.*?)</a>', page, re.S | re.I):
+        link = catalog_link(urllib.parse.urljoin(ADM, html.unescape(href)))
+        name = clean_markup(label)
+        if link and link["src"] == "adm" and name and name.lower() != "no image" and link["key"] not in found:
+            found[link["key"]] = dict(link, title=name, cover="")
+    return list(found.values())[:40]
+
+
+def adm_details(link):
+    page = adm_page(link["url"])
+    meta = dict(re.findall(r'<meta property="og:([^"]+)" content="([^"]*)"', page))
+    title = html.unescape(meta.get("title", "")).strip()
+    if not title or catalog_link(meta.get("url", "")) != link:
+        raise ValueError("Unverified DVD page")
+    info = {}
+    for key, value in re.findall(r'<dt\b[^>]*>(.*?)</dt>\s*<dd\b[^>]*>(.*?)</dd>', page, re.S):
+        info.setdefault(clean_markup(key), clean_markup(value))
+    image = meta.get("image", "")
+    return {"name": title, "studio": {"name": info.get("Studio", "")},
+            "urls": [link["url"]], "synopsis": html.unescape(meta.get("description", "")),
+            "front_image": image if re.fullmatch(re.escape(ADM) + r"/images/[\w/-]+\.jpg", image) else ""}
+
+
+def volume_queries(title):
+    title = DISC_SUFFIX.sub("", title).strip()
+    match = re.search(r"\s+(?:(?:vol(?:ume)?|part|pt|no|episode|ep|chapter)\.?\s*)?#?\s*(\d+|[ivxl]+)$", title, re.I)
+    if not match or title_norm(title)["vol"] is None:
+        return search_queries(title)
+    root = title[:match.start()].strip()
+    number = str(title_norm(title)["vol"])
+    return list(dict.fromkeys([root + " " + number, title, root]))
+
+
+def stashdb_hints(st, title, notes):
+    """Only trusted group links become selectable. Never assign a scene from a text hit."""
+    endpoint = st.setup().get("stashdb")
+    if not endpoint:
+        return []
+    rows = st.q("""query ($e:String!, $q:String!) {
+      scrapeSingleScene(source:{stash_box_endpoint:$e}, input:{query:$q}) {
+        title urls groups { name urls }
+      }}""", {"e": endpoint, "q": title})["scrapeSingleScene"]
+    choices = {}
+    hits = 0
+    for row in rows or []:
+        scene = scene_number_of(row.get("title"))
+        if scene and title_score(title, scene["title"]) >= SURE:
+            hits += 1
+        for group in (row.get("groups") or []) + [{"name": (scene or {}).get("title"), "urls": row.get("urls")}]:
+            name = group.get("name")
+            if not name or title_score(title, name) < SURE:
+                continue
+            for url in group.get("urls") or []:
+                link = catalog_link(url)
+                if link:
+                    choices[link["key"]] = dict(link, title=name, score=title_score(title, name), cover="")
+    notes.append("StashDB: %d scene titles consistent with the movie, %d DVD links" % (hits, len(choices)))
+    return list(choices.values())
+
+
+def movie_key_of(url):
+    u = str(url or "").strip()
+    link = catalog_link(u)
+    if link:
+        return link
+    m = re.search(r"iafd\.com/title\.rme/(.+?)/?(?:[?#]|$)", u, re.I)
+    if m:
+        return {"src": "iafd", "key": "iafd:" + re.sub(r"\.htm$", "", lc(m.group(1))), "url": u}
+    m = re.search(r"data18\.com/movies/(\d+)", u, re.I)
+    if m:
+        return {"src": "data18", "key": "data18:" + m.group(1), "url": u}
+    m = re.search(r"adult(?:dvd)?empire\.com/(\d+)/", u, re.I)
+    if m:
+        return {"src": "ade", "key": "ade:" + m.group(1), "url": u}
+    m = re.search(r"theporndb\.net/movies/([^/?#]+)", u, re.I)
+    if m:
+        return {"src": "tpdb", "key": "tpdb:" + lc(m.group(1)), "url": u}
+    return None
+
+
+def tpdb_scene_of(url):
+    m = re.search(r"theporndb\.net/scenes/([^/?#]+)", str(url or ""), re.I)
+    return m.group(1) if m else None
+
+
+def clean_title(t):
+    x = str(t or "").strip()
+    if not re.search(r"\s", x):
+        x = x.replace("-", " ")
+    x = re.sub(r"^\d{4}(\s+\d{1,2}){1,2}\b\s*", "", x)
+    x = re.sub(r"^(\[[^\]]*\]\s*)+", "", x)
+    if x.count("(") > x.count(")"):
+        x = x[x.rfind("(") + 1:]
+    return re.sub(r"\s+", " ", re.sub(r"[\s\-:|,~]+$", "", x)).strip()
+
+
+SCENE_RX = re.compile(r"^(.*?[a-z0-9)\]!?'])\s*(?:[-_.,:|~]+\s*|\s+)(?:scene|sc|szene|escena)\s*[-_.#]?\s*0*(\d{1,2})(?!\d)", re.I)
+
+
+def scene_number_of(text):
+    t = re.sub(r"\.[a-z0-9]{2,4}$", "", str(text or ""), flags=re.I)
+    t = re.sub(r"\s+", " ", re.sub(r"[._]+", " ", t)).strip()
+    m = SCENE_RX.match(t)
+    if not m:
+        return None
+    title, n = clean_title(m.group(1)), int(m.group(2))
+    if len(norm(title)) < 2 or not n:
+        return None
+    return {"title": title, "n": n}
+
+
+def parse_duration(v):
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return int(round(v)) if v > 0 else None
+    s = str(v).strip().lower()
+    m = re.match(r"^(\d+):(\d{1,2}):(\d{1,2})$", s)
+    if m:
+        return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+    m = re.match(r"^(\d+):(\d{1,2})$", s)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = re.match(r"^(?:(\d+)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*m(?:in(?:utes?|s)?)?)?\s*(?:(\d+)\s*s(?:ec(?:onds?)?)?)?$", s)
+    if m and (m.group(1) or m.group(2) or m.group(3)):
+        return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
+    if re.match(r"^\d+(\.\d+)?$", s):
+        n = float(s)
+        return int(round(n * 60)) if n <= 600 else int(round(n))
+    return None
+
+
+ROMAN = {"ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10, "xi": 11, "xii": 12, "xiii": 13,
+         "xiv": 14, "xv": 15, "xvi": 16, "xvii": 17, "xviii": 18, "xix": 19, "xx": 20}
+VOL_MARK = {"vol", "volume", "part", "pt", "no", "episode", "ep", "chapter", "#"}
+TITLE_NOISE = {"the", "a", "an", "dvd", "bluray", "blu", "ray", "vod", "hd", "4k", "uncut", "edition", "remastered"}
+
+
+def title_norm(t):
+    s = fold(DISC_SUFFIX.sub("", str(t or ""))).lower()
+    s = re.sub(r"\((?:19|20)\d\d\)", " ", s)
+    s = re.sub(r"\[[^\]]*\]", " ", s)
+    s = s.replace("&", " and ")
+    s = re.sub(r"\b(und|et)\b", "and", s)
+    s = re.sub(r"['\u2019`]", "", s)
+    s = re.sub(r"\b\d+\s*-?\s*hours?\b", " ", s)
+    s = re.sub(r"[^a-z0-9#]+", " ", s.replace("#", " # "))
+    words = [w for w in s.split(" ") if w and w not in TITLE_NOISE]
+    toks = []
+    for i, w in enumerate(words):
+        if w in ROMAN and (w not in ("x", "v") or i == len(words) - 1):
+            toks.append(str(ROMAN[w]))
+        else:
+            toks.append(w)
+    vol = None
+    for i in range(len(toks) - 1):
+        if toks[i] in VOL_MARK and toks[i + 1].isdigit():
+            vol = int(toks[i + 1])
+            del toks[i:i + 2]
+            break
+    if vol is None and len(toks) > 1 and toks[-1].isdigit():
+        n = int(toks.pop())
+        if not 1950 <= n <= 2035:          # a year at the end is not a volume
+            vol = n
+    toks = [str(int(w)) if w.isdigit() else w for w in toks if w != "#"]
+    return {"tokens": toks, "vol": vol, "compact": "".join(toks)}
+
+
+def lev(a, b):
+    if abs(len(a) - len(b)) > 2:
+        return 3
+    prev = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i]
+        for j in range(1, len(b) + 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if a[i - 1] == b[j - 1] else 1)))
+        prev = cur
+    return prev[len(b)]
+
+
+def near_word(a, b):
+    m = min(len(a), len(b))
+    return a == b or (m >= 4 and lev(a, b) <= (2 if m >= 8 else 1))
+
+
+def bigram_dice(a, b):
+    if a == b:
+        return 1.0 if a else 0.0
+    if len(a) < 2 or len(b) < 2:
+        return 0.0
+    grams = {}
+    for i in range(len(a) - 1):
+        g = a[i:i + 2]
+        grams[g] = grams.get(g, 0) + 1
+    hit = 0
+    for i in range(len(b) - 1):
+        g = b[i:i + 2]
+        if grams.get(g):
+            hit += 1
+            grams[g] -= 1
+    return 2.0 * hit / (len(a) + len(b) - 2)
+
+
+def _adopt(x, y):
+    # "A2M 10: The Art..." against "A2M #10: The Art...": a bare number on one
+    # side is the other side's volume
+    if x["vol"] is not None and y["vol"] is None and str(x["vol"]) in y["tokens"]:
+        toks = list(y["tokens"])
+        toks.remove(str(x["vol"]))
+        return {"tokens": toks, "vol": x["vol"], "compact": "".join(toks)}
+    return y
+
+
+def title_score(a, b):
+    A = title_norm(a) if isinstance(a, str) else a
+    B = title_norm(b) if isinstance(b, str) else b
+    B = _adopt(A, B)
+    A = _adopt(B, A)
+    if not A["tokens"] or not B["tokens"]:
+        return 0
+    if A["vol"] is not None and B["vol"] is not None and A["vol"] != B["vol"]:
+        return 0
+    used, m = set(), 0
+    for w in A["tokens"]:
+        for k, u in enumerate(B["tokens"]):
+            if k not in used and near_word(w, u):
+                used.add(k)
+                m += 1
+                break
+    f1 = 2.0 * m / (len(A["tokens"]) + len(B["tokens"]))
+    dice = bigram_dice(A["compact"], B["compact"])
+    sc = max(f1, 0.6 * f1 + 0.4 * dice, 0.95 * dice)
+    if A["vol"] is not None and B["vol"] is None:
+        return 0
+    if (A["vol"] is None) != (B["vol"] is None):
+        sc *= 0.85
+    return round(sc + 1e-9, 3)
+
+
+def search_queries(title):
+    base = re.sub(r"\s+", " ", re.sub(r"\[[^\]]*\]", " ", re.sub(r"\((?:19|20)\d\d\)", " ", str(title or "")))).strip()
+    out = [base]
+    plain = fold(base)
+    if plain != base:
+        out.append(plain)
+    cut = re.split(r"\s*(?::|\s-\s|\s\u2013\s)\s*", base)[0]
+    if cut and cut != base:
+        out.append(cut)
+    words = [w for w in re.split(r"\s+", re.sub(r"[^\w\s'&]", " ", base)) if w]
+    if len(words) > 3:
+        out.append(" ".join(words[:3]))
+    seen, res = set(), []
+    for q in out:
+        if len(q) >= 2 and q not in seen:
+            seen.add(q)
+            res.append(q)
+    return res
+
+
+def context_of(cand):
+    sc = cand.get("scenes") or []
+    studios = []
+    for s in sc:
+        n = (s.get("studio") or {}).get("name")
+        if n and n not in studios:
+            studios.append(n)
+    gs = ((cand.get("group") or {}).get("studio") or {}).get("name")
+    if gs and gs not in studios:
+        studios.append(gs)
+    years = [int(str(s.get("date"))[:4]) for s in sc if re.match(r"^\d{4}", str(s.get("date") or ""))]
+    perf = []
+    for s in sc:
+        for p in s.get("performers") or []:
+            if p.get("name") and p["name"] not in perf:
+                perf.append(p["name"])
+    one = dur_of(sc[0]) if len(sc) == 1 and dur_of(sc[0]) >= FULL_SEC else None
+    return {"studios": studios, "years": years, "performers": perf, "fileSec": one}
+
+
+def dur_of(s):
+    return max([f.get("duration") or 0 for f in (s.get("files") or [])] + [0])
+
+
+def context_score(score, cand, ctx):
+    if not score:
+        return 0
+    s = score
+    st = norm(cand.get("studio"))
+    if st and ctx["studios"]:
+        hit = any(norm(x) == st or (len(norm(x)) > 3 and (norm(x) in st or st in norm(x))) for x in ctx["studios"])
+        s += 0.08 if hit else -0.05
+    y = int(str(cand.get("date"))[:4]) if re.match(r"^\d{4}", str(cand.get("date") or "")) else 0
+    if y and ctx["years"]:
+        if any(y - 1 <= x <= y + 4 for x in ctx["years"]):
+            s += 0.04
+        elif all(abs(x - y) > 6 for x in ctx["years"]):
+            s -= 0.08
+    if cand.get("performers") and ctx["performers"]:
+        mine = set(norm(p) for p in ctx["performers"])
+        s += 0.1 if any(norm(p) in mine for p in cand["performers"]) else -0.05
+    if ctx["fileSec"] and cand.get("duration"):
+        r = float(ctx["fileSec"]) / cand["duration"]
+        s += 0.08 if 0.9 <= r <= 1.1 else (-0.1 if r < 0.6 or r > 1.6 else 0)
+    return max(0, min(1, round(s + 1e-9, 3)))
+
+
+SURE, SURE_GAP, MAYBE = 0.9, 0.08, 0.55
+
+
+def decide_match(lst):
+    seen, uniq = set(), []
+    for x in sorted(lst, key=lambda x: -x["score"]):
+        n = title_norm(x["title"])
+        k = "%s|%s|%s" % (x["src"], n["compact"], n["vol"])
+        if k not in seen:
+            seen.add(k)
+            uniq.append(x)
+    best = uniq[0] if uniq else None
+    nxt = uniq[1] if len(uniq) > 1 else None
+    # a clear lead on the title alone counts too: the same studio and year
+    # lift "Summit Collection" next to an exact "Summit Collection 2" (seen 0.3.0)
+    lead = nxt is None or best["score"] - nxt["score"] >= SURE_GAP or best.get("base", best["score"]) - nxt.get("base", nxt["score"]) >= SURE_GAP
+    use = best if best and best["score"] >= SURE and lead else None
+    return {"use": use, "choices": [x for x in uniq if x["score"] >= MAYBE][:3]}
+
+
+def tpdb_movie(d):
+    if not d:
+        return None
+
+    def names(lst):
+        return [p.get("name") or p.get("full_name") for p in (lst or []) if p and (p.get("name") or p.get("full_name"))]
+    scenes = []
+    for x in d.get("scenes") or []:
+        ids = [lc(v) for v in (x.get("id"), x.get("_id"), x.get("slug"), x.get("uuid")) if v is not None and v != ""]
+        scenes.append({"ids": ids, "id": str(x.get("id") or ""), "title": x.get("title") or "", "duration": parse_duration(x.get("duration")),
+                       "performers": names(x.get("performers")), "url": x.get("url") or ""})
+    markers = []
+    for x in d.get("markers") or []:
+        st = parse_duration(x.get("start_time"))
+        if st is not None:
+            markers.append({"title": x.get("title") or "", "start": st})
+    return {"id": str(d.get("id") or d.get("_id") or ""), "slug": d.get("slug") or "", "title": d.get("title") or "", "date": d.get("date") or "",
+            "duration": parse_duration(d.get("duration")), "synopsis": d.get("description") or "", "director": (names(d.get("directors")) or [""])[0],
+            "studio": (d.get("site") or {}).get("name") or "", "url": "https://theporndb.net/movies/%s" % d["slug"] if d.get("slug") else "",
+            "front": d.get("poster") or d.get("image") or "", "back": d.get("back_image") or "", "scenes": scenes, "markers": markers}
+
+
+def tpdb_index_of(scene, n, movie):
+    if not movie or not movie.get("scenes"):
+        return None
+    ids = set()
+    for u in scene.get("urls") or []:
+        t = tpdb_scene_of(u)
+        if t:
+            ids.add(lc(t))
+    for sid in scene.get("stash_ids") or []:
+        if re.search("theporndb", sid.get("endpoint") or "", re.I):
+            ids.add(lc(sid.get("stash_id")))
+    for i, x in enumerate(movie["scenes"]):
+        if any(v in ids for v in x["ids"]):
+            return i + 1
+    return n if n and n <= len(movie["scenes"]) else None
+
+
+def scene_order(cand, movie):
+    used, out = set(), {}
+    for x in cand["scenes"]:
+        i = tpdb_index_of(x, x.get("n"), movie)
+        if i is None:
+            i = x.get("n")
+        if i and i not in used:
+            used.add(i)
+            out[str(x["id"])] = i
+    nxt = 1
+    for x in cand["scenes"]:
+        if str(x["id"]) in out:
+            continue
+        while nxt in used:
+            nxt += 1
+        used.add(nxt)
+        out[str(x["id"])] = nxt
+    return out
+
+
+def merge_details(title, links, scraped, movie, parked=None):
+    """`parked`: tag ids no match may add (tag_atlas_parked); they are left
+    out of tag_ids and named in parked_tags for the notes."""
+    sc, mv = scraped or {}, movie or {}
+    parked = parked or set()
+    tags = [t for t in (sc.get("tags") or []) if t.get("stored_id")]
+    urls = []
+    for u in list(sc.get("urls") or []) + [l["url"] for l in links] + [mv.get("url")]:
+        if u and u not in urls:
+            urls.append(u)
+    st = sc.get("studio") or {}
+    return {"name": str(sc.get("name") or mv.get("title") or title or "").strip(), "aliases": sc.get("aliases") or "",
+            "date": sc.get("date") or mv.get("date") or "", "duration": parse_duration(sc.get("duration")) or mv.get("duration") or None,
+            "director": sc.get("director") or mv.get("director") or "", "synopsis": sc.get("synopsis") or mv.get("synopsis") or "",
+            "studio_id": str(st["stored_id"]) if st.get("stored_id") else (str(mv["studio_id"]) if mv.get("studio_id") else None),
+            "studio_name": st.get("name") or mv.get("studio") or "",
+            "tag_ids": [str(t["stored_id"]) for t in tags if str(t["stored_id"]) not in parked],
+            "parked_tags": [t.get("name") or str(t["stored_id"]) for t in tags if str(t["stored_id"]) in parked], "urls": urls,
+            "front_image": sc.get("front_image") or mv.get("front") or "", "back_image": sc.get("back_image") or mv.get("back") or ""}
+
+
+def has_cover(path):
+    return bool(path) and not re.search(r"[?&]default=true", path)
+
+
+def gap_fill(group, d):
+    up, what = {}, []
+
+    def empty(v):
+        return v is None or v == "" or v == 0
+    for k, w in (("date", "date"), ("duration", "length"), ("director", "director"), ("synopsis", "synopsis"), ("aliases", "aliases")):
+        if empty(group.get(k)) and d.get(k):
+            up[k] = d[k]
+            what.append(w)
+    if not group.get("studio") and d.get("studio_id"):
+        up["studio_id"] = d["studio_id"]
+        what.append("studio")
+    if not has_cover(group.get("front_image_path")) and d.get("front_image"):
+        up["front_image"] = d["front_image"]
+        what.append("cover")
+    if not has_cover(group.get("back_image_path")) and d.get("back_image"):
+        up["back_image"] = d["back_image"]
+        what.append("back cover")
+    urls = list(group.get("urls") or [])
+    for u in d.get("urls") or []:
+        if u not in urls:
+            urls.append(u)
+    if len(urls) > len(group.get("urls") or []):
+        up["urls"] = urls
+        what.append("links")
+    tags = [str(t["id"]) for t in (group.get("tags") or [])]
+    more = [t for t in (d.get("tag_ids") or []) if t not in tags]
+    if more:
+        up["tag_ids"] = tags + more
+        what.append("tags")
+    return up, what
+
+
+def group_before(group, up):
+    b = {}
+    for k in up:
+        if k in ("front_image", "back_image"):
+            continue
+        if k == "studio_id":
+            b[k] = str(group["studio"]["id"]) if group.get("studio") else None
+        elif k == "tag_ids":
+            b[k] = [str(t["id"]) for t in (group.get("tags") or [])]
+        elif k == "urls":
+            b[k] = group.get("urls") or []
+        else:
+            b[k] = group.get(k)
+    return b
+
+
+def unless_undone(fn):
+    """A batch History's Undo has taken back gets nothing more logged into it
+    (audit 2026-11-03): an entry added after the Undo would be undone by
+    nobody, or undone again on a second click."""
+    return lambda b: b if b.get("undone") else fn(b)
+
+
+class BatchUndone(RuntimeError):
+    """Raised by log_into: History's Undo took the run's batch back meanwhile."""
+
+
+def log_into(st, batch_id, fn, undo=None):
+    """An entry into a run's History batch, written before what it describes
+    (audit 2026-12-10, D2 and D7). A batch History's Undo has taken back gets
+    nothing more (unless_undone), and the write the entry was for is not
+    made: BatchUndone, and the run is stopped (st.stops), so it does not go
+    on writing past the Undo. `undo` takes back what was made just before
+    the entry (a studio, a performer, a movie) when the entry did not go in,
+    so nothing is left that History cannot remove."""
+    seen = {}
+
+    def add(b):
+        seen["undone"] = bool(b.get("undone"))
+        return unless_undone(fn)(b)
+
+    def drop():
+        if undo:
+            try:
+                undo()
+            except Exception:
+                pass
+    try:
+        st.patch_batch(batch_id, add)
+    except Exception:
+        drop()
+        raise
+    if seen.get("undone"):
+        drop()
+        if getattr(st, "run_id", None):
+            st.stops.add(st.run_id)
+        raise BatchUndone("History's Undo took this run back while it went on, so this was not saved")
+
+
+def batch_undone(mine, batch_id):
+    """Whether the page's Undo marked this run's batch while it went on: the
+    run then stops before the next movie instead of writing past it."""
+    try:
+        lst = json.loads(mine.get("log") or "[]")
+    except Exception:
+        return False
+    return isinstance(lst, list) and any(isinstance(b, dict) and b.get("id") == batch_id and b.get("undone") for b in lst)
+
+
+def with_group(scene_groups, gid, index):
+    out = []
+    for g in scene_groups or []:
+        out.append({"group_id": str(g["group"]["id"] if g.get("group") else g["group_id"]), "scene_index": g.get("scene_index")})
+    for g in out:
+        if g["group_id"] == str(gid):
+            if index is not None:
+                g["scene_index"] = index
+            return out
+    out.append({"group_id": str(gid), "scene_index": index})
+    return out
+
+
+def scene_fill(scene, d, group_studio_id):
+    up = {}
+    studio = d.get("studio_id") or group_studio_id
+    if not scene.get("studio") and studio:
+        up["studio_id"] = studio
+    if not scene.get("date") and d.get("date"):
+        up["date"] = d["date"]
+    if not scene.get("director") and d.get("director"):
+        up["director"] = d["director"]
+    return up
+
+
+def scene_before(scene):
+    return {"groups": [{"group_id": str(g["group"]["id"]), "scene_index": g.get("scene_index")} for g in scene.get("groups") or []],
+            "studio_id": str(scene["studio"]["id"]) if scene.get("studio") else None, "date": scene.get("date") or None,
+            "director": scene.get("director") or None, "title": scene.get("title") or "", "details": scene.get("details") or "",
+            "urls": list(scene.get("urls") or []), "performer_ids": [str(p["id"]) for p in scene.get("performers") or []],
+            "tag_ids": [str(t["id"]) for t in scene.get("tags") or []],
+            "stash_ids": [{"endpoint": x["endpoint"], "stash_id": x["stash_id"]} for x in scene.get("stash_ids") or []]}
+
+
+def placeholder_title(scene, movie_title):
+    # a title nobody typed: empty, the file's name, "Movie - Scene 3", or the
+    # movie's own title (the user chose to replace these, 0.3.0)
+    t = str(scene.get("title") or "").strip()
+    if not t:
+        return True
+    bases = [re.sub(r"\.[a-z0-9]{2,4}$", "", f.get("basename") or "", flags=re.I) for f in scene.get("files") or []]
+    if any(norm(t) == norm(b) for b in bases if b):
+        return True
+    if scene_number_of(t):
+        return True
+    return bool(movie_title) and norm(t) == norm(movie_title)
+
+
+def scene_scrape_update(scene, tsc, resolved, movie_title, endpoint):
+    """What a scene gets from its ThePornDB scene: never removes anything.
+    `resolved` holds Stash ids for the performers, tags and studio found."""
+    up, what = {}, []
+    if tsc.get("title") and placeholder_title(scene, movie_title):
+        up["title"] = tsc["title"]
+        what.append("title")
+    if not str(scene.get("details") or "").strip() and tsc.get("description"):
+        up["details"] = tsc["description"]
+        what.append("description")
+    if not scene.get("date") and tsc.get("date"):
+        up["date"] = tsc["date"]
+        what.append("date")
+    if not scene.get("studio") and resolved.get("studio_id"):
+        up["studio_id"] = resolved["studio_id"]
+        what.append("studio")
+    have = [str(p["id"]) for p in scene.get("performers") or []]
+    more = [p for p in resolved.get("performer_ids") or [] if p not in have]
+    if more:
+        up["performer_ids"] = have + more
+        what.append("performers")
+    tags = [str(t["id"]) for t in scene.get("tags") or []]
+    moret = [t for t in resolved.get("tag_ids") or [] if t not in tags]
+    if moret:
+        up["tag_ids"] = tags + moret
+        what.append("tags")
+    urls = list(scene.get("urls") or [])
+    for u in (tsc.get("url"), tsc.get("tpdb_url")):
+        if u and u not in urls:
+            urls.append(u)
+    if len(urls) > len(scene.get("urls") or []):
+        up["urls"] = urls
+    sids = [{"endpoint": x["endpoint"], "stash_id": x["stash_id"]} for x in scene.get("stash_ids") or []]
+    if endpoint and tsc.get("id") and not any(x["endpoint"] == endpoint for x in sids):
+        up["stash_ids"] = sids + [{"endpoint": endpoint, "stash_id": tsc["id"]}]
+        what.append("ThePornDB link")
+    return up, what
+
+
+# ═══ Outside Stash ════════════════════════════════════════════════════════════
+
+def tpdb(path, key):
+    if not isinstance(path, str) or not PATH_OK.match(path):
+        return None, "not a ThePornDB movie or scene path"
+    if not key:
+        return None, "no ThePornDB key"
+    req = urllib.request.Request(API + path, headers={
+        "Authorization": "Bearer " + str(key), "Accept": "application/json", "User-Agent": "stash-movies-plugin",
+    })
+    try:
+        with net_open(req, 40) as res:
+            return {"status": res.status, "data": json.loads(res.read().decode("utf-8") or "null")}, None
+    except urllib.error.HTTPError as e:
+        # 401, 404, 429: the caller decides what each means
+        return {"status": e.code, "data": None}, None
+    except Exception as e:  # network, TLS, a body that is not JSON
+        return None, net_why("ThePornDB", e)
+
+
+# One result card on Adult Empire's search page: its title link, and the
+# box cover inside the same card. Clips and scenes have other paths and
+# are not matched.
+CARD = re.compile(r'id="card(\d+)"(.*?)(?=id="card\d+"|$)', re.S)
+TITLE = re.compile(r'<a href="/(\d+)/([a-z0-9-]+)\.html"[^>]*?title="([^"]*)"[^>]*Label="Title"', re.S)
+COVER = re.compile(r'<img src="(https://[^"]+/movie/\d+[^"]*)"')
+
+
+def ae_items(page):
+    out, seen = [], set()
+    for _card_id, body in CARD.findall(page):
+        m = TITLE.search(body)
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        c = COVER.search(body)
+        out.append({"id": m.group(1), "title": html.unescape(m.group(3)).strip(),
+                    "url": "%s/%s/%s.html" % (AE, m.group(1), m.group(2)),
+                    "cover": html.unescape(c.group(1)) if c else ""})
+    return out
+
+
+# A movie page's scene list: each scene's preview button carries its start
+# and end in seconds (ShowMoreScreens2017(movie, start, end, scene)), and its
+# block has the title and "Starring" links. Chapter times for most movies
+# ThePornDB has no scene list for (0.3.4).
+AE_MOVIE = re.compile(r"^https?://(?:www\.)?adult(?:dvd)?empire\.com/(\d+)/[a-z0-9-]+\.html$", re.I)
+SCENE_BLOCK = re.compile(r'<a name="scene_(\d+)"(.*?)(?=<a name="scene_\d+"|$)', re.S)
+
+
+def ae_scenes(page):
+    times = {}
+    for _movie, a, b, sid in re.findall(r"ShowMoreScreens2017\((\d+),\s*(\d+),\s*(\d+),\s*(\d+)", page):
+        times.setdefault(sid, (int(a), int(b)))
+    out = []
+    for sid, body in SCENE_BLOCK.findall(page):
+        if sid not in times:
+            continue
+        t = re.search(r'Label="Scene Title"[^>]*>\s*([^<]+?)\s*</a>', body)
+        # only this scene's "Starring:" line (the last block runs on into
+        # the movie's whole cast)
+        star = re.search(r"Starring:(.*?)</div>", body, re.S)
+        perf = [html.unescape(p).strip() for p in re.findall(r'href="/porn-videos/\d+/[^"]*-pornstars?\.html"[^>]*>\s*([^<]+?)\s*</a>', star.group(1) if star else "")]
+        out.append({"id": sid, "title": html.unescape(t.group(1)).strip() if t else "", "start": times[sid][0], "end": times[sid][1], "performers": perf})
+    text = re.sub(r"<[^>]+>", " ", page)
+    m = re.search(r"Length:\s*(\d+)\s*hrs?\.?\s*(\d+)\s*mins?", text)
+    length = int(m.group(1)) * 3600 + int(m.group(2)) * 60 if m else None
+    return {"scenes": sorted(out, key=lambda x: x["start"]), "length": length}
+
+
+def ae_movie_scenes(url):
+    if not isinstance(url, str) or not AE_MOVIE.match(url.strip()):
+        return None, "not an Adult Empire movie page"
+    req = urllib.request.Request(url.strip(), headers={"User-Agent": UA, "Cookie": "ageConfirmed=true"})
+    try:
+        with net_open(req, 25) as res:
+            return ae_scenes(res.read().decode("utf-8", "replace")), None
+    except Exception as e:
+        return None, net_why("Adult Empire", e)
+
+
+def ae_search(q):
+    if not isinstance(q, str) or not q.strip() or len(q) > 150:
+        return None, "nothing to search for"
+    url = AE + "/allsearch/search?" + urllib.parse.urlencode({"q": q.strip()})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Cookie": "ageConfirmed=true"})
+    try:
+        with net_open(req, 25) as res:
+            page = res.read().decode("utf-8", "replace")
+        return {"status": 200, "items": ae_items(page)[:30]}, None
+    except urllib.error.HTTPError as e:
+        return {"status": e.code, "items": []}, None
+    except Exception as e:
+        return None, net_why("Adult Empire", e)
+
+
+# ═══ Stash ════════════════════════════════════════════════════════════════════
+
+def tag_atlas_parked(tags):
+    """The ids of tags no match may add: the ones Tags Toolkit made (its group,
+    category and "Unused" tags) and the ones it parked under "Unused". A tag
+    already on a scene or movie stays there (rule 5); this only keeps a match
+    from adding one."""
+    out = set()
+    for t in tags or []:
+        if not str(t.get("description") or "").startswith(ORG_MARK):
+            continue
+        out.add(str(t["id"]))
+        if lc(t.get("name")) == lc(PARKED_UNDER):
+            out.update(str(c["id"]) for c in t.get("children") or [] if c.get("id") is not None)
+    return out
+
+
+class Stash(object):
+    """GraphQL on the Stash that started us, with the session it handed over."""
+
+    def __init__(self, conn):
+        conn = conn or {}
+        host = conn.get("Host") or "localhost"
+        if host in ("0.0.0.0", "::", ""):
+            host = "localhost"
+        self.url = "%s://%s:%s/graphql" % (conn.get("Scheme") or "http", host, conn.get("Port") or 9999)
+        ck = conn.get("SessionCookie") or {}
+        self.headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if ck.get("Value"):
+            self.headers["Cookie"] = "%s=%s" % (ck.get("Name") or "session", ck["Value"])
+        if conn.get("ApiKey"):
+            self.headers["ApiKey"] = conn["ApiKey"]
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False          # Stash's own address, often a self-signed certificate
+        self.ctx.verify_mode = ssl.CERT_NONE
+        self._cfg = None
+        self._parked = None
+        self.cache = {}
+        self.stops = set()       # every runStop seen in a config read (update_config)
+        self.run_id = None       # the background run this process is, if any
+        # the plugin's own folder (Stash says where), for the scan's results file
+        self.plugin_dir = conn.get("PluginDir") or os.path.dirname(os.path.abspath(__file__))
+
+    def q(self, query, variables=None):
+        body = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
+        req = urllib.request.Request(self.url, data=body, headers=self.headers)
+        with urllib.request.urlopen(req, timeout=180, context=self.ctx) as res:
+            d = json.loads(res.read().decode("utf-8"))
+        if d.get("errors"):
+            raise RuntimeError(d["errors"][0].get("message") or "Stash error")
+        return d.get("data") or {}
+
+    def setup(self):
+        if self._cfg is None:
+            d = self.q("""{ configuration { plugins(include: ["Movies"]) general { stashBoxes { endpoint api_key } } } listScrapers(types: [GROUP]) { id group { urls } } }""")
+            plugins = (d.get("configuration") or {}).get("plugins") or {}
+            mine = plugins.get(PLUGIN_ID) or {}
+            box = next((b for b in (d["configuration"]["general"].get("stashBoxes") or []) if re.search("theporndb", b["endpoint"], re.I)), None)
+            # the key: a ThePornDB stash-box's, else this plugin's setting,
+            # else Scenes Toolkit's (it reads this one the same way, audit C5).
+            # 1.10.0 (audit 2026-12-10, L2): Scenes Toolkit's config is read
+            # only when the first two have none, and only its key is kept
+            key = (box or {}).get("api_key") or str(mine.get("tpdbKey") or "").strip()
+            if not key:
+                other = (self.q('{ configuration { plugins(include: ["SceneToolkit"]) } }').get("configuration") or {}).get("plugins") or {}
+                key = str((other.get("SceneToolkit") or {}).get("tpdbKey") or "").strip()
+            self._cfg = {"key": key,
+                         "stashdb": next((b["endpoint"] for b in d["configuration"]["general"].get("stashBoxes") or []
+                                          if urllib.parse.urlsplit(b["endpoint"]).hostname == "stashdb.org"), None),
+                         "endpoint": box["endpoint"] if box else None,
+                         "scrapers": [[str(u).lower() for u in ((s.get("group") or {}).get("urls") or [])] for s in d.get("listScrapers") or []]}
+        return self._cfg
+
+    def scraper_for(self, url):
+        if (catalog_link(url) or {}).get("src") == "adm":
+            return True
+        u = str(url).lower()
+        return any(any(p in u for p in urls) for urls in self.setup()["scrapers"])
+
+    def ae_ready(self):
+        return self.scraper_for("https://www.adultempire.com/1/x.html")
+
+    # ── the plugin config: read, change, write back with every other key ───
+    # With the Suite Data plugin installed and enabled (MAINTENANCE §4.24)
+    # DATA_KEYS live in its store, where Stash's Settings page cannot roll
+    # them back; settings stay in the config, and the page's client keeps a
+    # copy of the data there. The same rules as the page's suiteData():
+    # missing keys are copied in on base revision 0 (never over something
+    # already there), a write on an old revision is refused and run again,
+    # and when Suite Data does not answer the config is written as before,
+    # with a mark so the page takes the change back into the store later.
+    def sd_on(self):
+        """Suite Data installed and enabled; asked once per process."""
+        if getattr(self, "_sd_on", None) is None:
+            try:
+                ps = self.q("{ plugins { id enabled } }").get("plugins") or []
+                self._sd_on = any(isinstance(p, dict) and p.get("id") == "SuiteData" and p.get("enabled") is not False for p in ps)
+            except Exception:
+                self._sd_on = False
+        return self._sd_on
+
+    def sd_op(self, args):
+        r = self.q('mutation ($a: Map) { runPluginOperation(plugin_id: "SuiteData", args: $a) }', {"a": args}).get("runPluginOperation")
+        if not isinstance(r, dict):
+            raise RuntimeError("Suite Data did not answer")
+        return r
+
+    def sd_read(self, raw):
+        """(map, revs): the config with the stored data keys over it and their
+        revisions, or (raw, None) when the store is not in use."""
+        if not DATA_KEYS or not self.sd_on():
+            return raw, None
+        try:
+            # audit 2026-12-10 (D6): a key Suite Data could not read comes back in
+            # `errors`; it is not copied in from the settings (base 0 would fail and
+            # turn Suite Data off for the whole plugin): its settings copy stays read
+            got = self.sd_op({"mode": "get", "plugin": PLUGIN_ID, "keys": json.dumps(DATA_KEYS)})
+            items = got.get("items") or {}
+            unread = got.get("errors") or {}
+            fresh = dict((k, {"value": raw[k], "base": 0}) for k in DATA_KEYS if k in raw and k not in items and k not in unread)
+            if fresh:
+                r = self.sd_op({"mode": "put", "plugin": PLUGIN_ID, "items": json.dumps(fresh), "by": "copied from the plugin settings"})
+                if r.get("ok"):
+                    for k in fresh:
+                        items[k] = {"rev": r["revs"][k], "value": fresh[k]["value"]}
+                else:
+                    for k, c in (r.get("conflict") or {}).items():
+                        if c:
+                            items[k] = c
+        except Exception as e:
+            if not getattr(self, "_sd_err", False):
+                say("w", "Suite Data did not answer (%s); using the copy in the plugin settings" % e)
+            self._sd_err = True
+            return raw, None
+        self._sd_err = False
+        mine, revs = dict(raw), {}
+        for k, it in items.items():
+            if k in DATA_KEYS and isinstance(it, dict) and isinstance(it.get("rev"), int):
+                revs[k] = it["rev"]
+                if it.get("value") is None:
+                    mine.pop(k, None)
+                else:
+                    mine[k] = it["value"]
+        self._sd_last = revs
+        return mine, revs
+
+    def config(self):
+        raw = ((self.q('{ configuration { plugins(include: ["%s"]) } }' % PLUGIN_ID).get("configuration") or {}).get("plugins") or {}).get(PLUGIN_ID) or {}
+        mine, self._sd_revs = self.sd_read(raw)
+        self._sd_raw = raw
+        # a Stop the page asked for is remembered once seen: a later write
+        # that lost it (the race below) does not take it back
+        if mine.get("runStop"):
+            self.stops.add(str(mine["runStop"]))
+        return mine
+
+    def update_config(self, fn):
+        """configurePlugin replaces the whole map: read just before writing
+        (the page may have written in between), change, write back with
+        every other key. The page writes `runStop` into the same map; a write
+        of it that lands between this read and this write is lost, so while
+        this process is a run that has seen its Stop, the Stop rides along
+        in every write it makes (audit A10). The page also asks again while
+        the run goes on (pollRun). In Suite Data's store each key has its
+        own revision, so that race cannot happen there; the ride-along
+        stays for the config."""
+        for _ in range(6):
+            mine = dict(self.config())
+            raw, revs = self._sd_raw, self._sd_revs
+            nxt = fn(dict(mine))
+            if nxt is None:
+                return nxt
+            if self.run_id and self.run_id in self.stops and nxt.get("runStop") != self.run_id:
+                nxt = dict(nxt, runStop=self.run_id)
+            items = {}
+            if revs is not None:
+                for k in DATA_KEYS:
+                    if (json.dumps(mine.get(k)) != json.dumps(nxt.get(k))) if k in revs else nxt.get(k) is not None:
+                        items[k] = {"value": nxt.get(k), "base": revs.get(k, 0)}
+                if items:
+                    try:
+                        r = self.sd_op({"mode": "put", "plugin": PLUGIN_ID, "items": json.dumps(items), "by": "%s task" % PLUGIN_ID})
+                    except Exception as e:
+                        say("w", "Suite Data did not answer (%s); saved in the plugin settings for now" % e)
+                        self._sd_err = True
+                        revs = dict(revs, _off=1)
+                        r = None
+                    if r is not None and not r.get("ok"):
+                        continue        # someone else wrote first: run fn again on theirs
+                    if r is not None:
+                        self._sd_last = dict(revs, **(r.get("revs") or {}))
+            if revs is None or "_off" in revs:
+                # the config alone, as before Suite Data; once it held this
+                # plugin's data, a changed data key is marked for taking back
+                try:
+                    mk = json.loads(raw.get("suiteDataMirror") or "null")
+                except Exception:
+                    mk = None
+                mk = mk if isinstance(mk, dict) else None
+                down = revs is not None or getattr(self, "_sd_err", False)
+                if (mk is not None or down) and any(json.dumps(mine.get(k)) != json.dumps(nxt.get(k)) for k in DATA_KEYS):
+                    # the revisions the change was based on, when known
+                    base = revs if revs is not None else getattr(self, "_sd_last", None) if down else None
+                    off = dict(base or {})
+                    off.pop("_off", None)
+                    nxt = dict(nxt, suiteDataMirror=json.dumps(dict(mk or {}, dirty=int(time.time() * 1000),
+                                                                      revs=off if base is not None else (mk or {}).get("revs") or {})))
+                self.q("mutation ($id: ID!, $input: Map!) { configurePlugin(plugin_id: $id, input: $input) }", {"id": PLUGIN_ID, "input": nxt})
+                return nxt
+            changed = [k for k in set(raw) | set(nxt) if k not in DATA_KEYS and k != "suiteDataMirror" and json.dumps(raw.get(k)) != json.dumps(nxt.get(k))]
+            if changed:
+                fresh = dict(raw)
+                for k in changed:
+                    if k in nxt:
+                        fresh[k] = nxt[k]
+                    else:
+                        fresh.pop(k, None)
+                self.q("mutation ($id: ID!, $input: Map!) { configurePlugin(plugin_id: $id, input: $input) }", {"id": PLUGIN_ID, "input": fresh})
+            return nxt
+        raise RuntimeError("Suite Data: other writes kept getting in first; nothing was saved")
+
+    def update_log(self, fn):
+        def change(mine):
+            lst = []
+            if mine.get("log"):
+                try:
+                    lst = json.loads(mine["log"])
+                except Exception:
+                    raise RuntimeError("the undo log could not be read; nothing was changed")
+            if not isinstance(lst, list):
+                raise RuntimeError("the undo log could not be read; nothing was changed")
+            mine["log"] = json.dumps(fn(lst)[-LOG_MAX:])
+            return mine
+        self.update_config(change)
+
+    def patch_batch(self, batch_id, fn):
+        self.update_log(lambda lst: [fn(b) if b.get("id") == batch_id else b for b in lst])
+
+    def ensure_batch(self, batch_id, kind, label):
+        def add(lst):
+            if not any(b.get("id") == batch_id for b in lst):
+                lst.append({"id": batch_id, "at": int(time.time() * 1000), "kind": kind, "label": label, "groups": [], "scenes": []})
+            return lst
+        self.update_log(add)
+
+    # ── reads ──────────────────────────────────────────────────────────────
+    SCENE = """id title details date director urls studio { id name } files { basename duration } groups { group { id } scene_index }
+      stash_ids { endpoint stash_id } performers { id name } tags { id }"""
+    GROUP = """id name aliases date duration director synopsis urls studio { id name } tags { id } front_image_path back_image_path"""
+
+    def scenes(self, ids):
+        if not ids:
+            return {}
+        d = self.q("query ($ids: [ID!]) { findScenes(ids: $ids, filter: {per_page: -1}) { scenes { %s } } }" % self.SCENE,
+                   {"ids": [str(i) for i in ids]})
+        return dict((str(s["id"]), s) for s in (d.get("findScenes") or {}).get("scenes") or [])
+
+    def group(self, gid):
+        return (self.q("query ($id: ID!) { findGroup(id: $id) { %s } }" % self.GROUP, {"id": gid}) or {}).get("findGroup")
+
+    def scrape_group(self, url):
+        link = catalog_link(url)
+        if link and link["src"] == "adm":
+            details = adm_details(link)
+            studio = details["studio"]
+            if studio["name"]:
+                studio["stored_id"] = self.find_one("studio", studio["name"])
+            return details
+        d = self.q("""query ($u: String!) { scrapeGroupURL(url: $u) { name aliases duration date director urls synopsis
+          studio { stored_id name } tags { stored_id name } front_image back_image } }""", {"u": url})
+        return d.get("scrapeGroupURL")
+
+    def tpdb(self, path):
+        key = self.setup()["key"]
+        if not key:
+            raise RuntimeError("no ThePornDB key")
+        time.sleep(0.35)
+        for attempt in range(3):
+            res, err = tpdb(path, key)
+            if err:
+                raise RuntimeError(err)
+            if res["status"] == 429:
+                time.sleep(4 * (attempt + 1))
+                continue
+            if res["status"] == 404:
+                return None
+            if res["status"] in (401, 403):
+                raise RuntimeError("it did not accept the API key")
+            if not 200 <= res["status"] < 300:
+                raise RuntimeError("it answered %s" % res["status"])
+            return (res["data"] or {}).get("data")
+        raise RuntimeError("it is busy; try again in a minute")
+
+    def find_one(self, kind, name):
+        """A performer, tag or studio Stash already has, by name or alias."""
+        k = (kind, lc(name))
+        if k in self.cache:
+            return self.cache[k]
+        q = {"performer": ("findPerformers", "performer_filter", "PerformerFilterType", "performers", "alias_list"),
+             "tag": ("findTags", "tag_filter", "TagFilterType", "tags", "aliases"),
+             "studio": ("findStudios", "studio_filter", "StudioFilterType", "studios", "aliases")}[kind]
+        found = None
+        for field, mod in (("name", "EQUALS"), ("aliases", "INCLUDES")):
+            d = self.q("query ($f: %s) { %s(%s: $f, filter: {per_page: 20}) { %s { id name %s } } }" % (q[2], q[0], q[1], q[3], q[4]),
+                       {"f": {field: {"value": name, "modifier": mod}}})
+            for x in (d.get(q[0]) or {}).get(q[3]) or []:
+                al = x.get(q[4]) or []
+                al = al if isinstance(al, list) else re.split(r"[,;\n]", al)
+                if lc(x["name"]) == lc(name) or lc(name) in [lc(a) for a in al]:
+                    found = str(x["id"])
+                    break
+            if found:
+                break
+        self.cache[k] = found
+        return found
+
+    def parked(self):
+        """Tags Toolkit's own and parked tags (tag_atlas_parked), read once."""
+        if self._parked is None:
+            fields = "id name description children { id }"
+            try:
+                d = self.q("query ($f: TagFilterType) { findTags(tag_filter: $f, filter: {per_page: -1}) { tags { %s } } }" % fields,
+                           {"f": {"description": {"value": ORG_MARK, "modifier": "INCLUDES"}}})
+            except Exception:
+                # a Stash that cannot filter tags by description: all of them
+                d = self.q("{ findTags(filter: {per_page: -1}) { tags { %s } } }" % fields)
+            self._parked = tag_atlas_parked((d.get("findTags") or {}).get("tags") or [])
+        return self._parked
+
+
+# ═══ Looking a movie up ═══════════════════════════════════════════════════════
+
+def links_of(cand, pick):
+    links = list(cand.get("links") or [])
+    if not pick or pick.get("none") or not pick.get("url") or any(l["url"] == pick["url"] for l in links):
+        return links
+    l = movie_key_of(pick["url"])
+    return links + [l] if l else links
+
+
+def tpdb_get_movie(st, ident):
+    return tpdb_movie(st.tpdb("/movies/%s" % urllib.parse.quote(str(ident), safe="")))
+
+
+def tpdb_for(st, cand, links):
+    for l in links:
+        if l["src"] == "tpdb":
+            return tpdb_get_movie(st, l["key"][5:])
+    # a scene matched to ThePornDB knows the movie it is in
+    for x in cand.get("scenes") or []:
+        ids = [tpdb_scene_of(u) for u in x.get("urls") or []]
+        ids = [i for i in ids if i] + [s["stash_id"] for s in x.get("stash_ids") or [] if re.search("theporndb", s.get("endpoint") or "", re.I)]
+        for i in ids[:1]:
+            sc = st.tpdb("/scenes/%s" % urllib.parse.quote(str(i), safe=""))
+            mv = (sc or {}).get("movies") or []
+            if mv:
+                return tpdb_get_movie(st, mv[0].get("slug") or mv[0].get("id"))
+    return None
+
+
+def search_site(st, src, title, ctx, notes):
+    def find(q):
+        if src == "adm":
+            if len(q) > 150:
+                return []
+            url = ADM + "/xcart/adult_dvd/dvd_search.php?" + urllib.parse.urlencode({"type": "title", "search": q})
+            return adm_items(adm_page(url))
+        if src == "ade":
+            res, err = ae_search(q)
+            if err:
+                raise RuntimeError(err)
+            return [{"src": "ade", "key": "ade:%s" % x["id"], "url": x["url"], "title": x["title"], "cover": x["cover"]} for x in res["items"]]
+        lst = st.tpdb("/movies?q=%s&per_page=15" % urllib.parse.quote(q, safe="")) or []
+        out = []
+        for x in lst:
+            if not x.get("slug"):
+                continue
+            out.append({"src": "tpdb", "key": "tpdb:%s" % lc(x["slug"]), "url": "https://theporndb.net/movies/%s" % x["slug"],
+                        "title": x.get("title") or "", "cover": x.get("poster") or x.get("image") or "", "studio": (x.get("site") or {}).get("name") or "",
+                        "date": x.get("date") or "", "duration": parse_duration(x.get("duration")),
+                        "performers": [p.get("name") for p in x.get("performers") or [] if p and p.get("name")]})
+        return out
+    scored = []
+    for q in volume_queries(title):
+        try:
+            scored.extend(dict(x, score=title_score(title, x["title"])) for x in find(q))
+        except Exception as e:
+            notes.append("%s search: %s" % (SRC_NAME[src], e))
+            return []
+        scored = [x for x in scored if x["score"] >= MAYBE]
+        if any(x["score"] == 1 for x in scored):
+            break
+    top = decide_match(scored)["choices"]
+    if src in ("ade", "adm"):
+        for x in top:
+            try:
+                g = st.scrape_group(x["url"])
+                if g:
+                    if src == "adm":
+                        x["cover"] = g.get("front_image", "")
+                    x.update({"studio": (g.get("studio") or {}).get("name") or "", "date": g.get("date") or "", "duration": parse_duration(g.get("duration"))})
+            except Exception:
+                pass
+    for x in top:
+        x["base"] = x["score"]
+        x["score"] = context_score(x["score"], x, ctx)
+    return sorted(top, key=lambda x: -x["score"])
+
+
+def name_search(st, cand, title, notes):
+    ctx = context_of(cand)
+    # Keep the original grouping key. Split only known studio prefixes.
+    prefix, sep, rest = title.partition(" - ")
+    if sep and rest and (norm(prefix) in {norm(s) for s in ctx["studios"]}
+                         or (isinstance(st, Stash) and st.find_one("studio", prefix))):
+        title = rest
+        ctx["studios"].append(prefix)
+    sites = (["ade"] if st.ae_ready() else []) + (["tpdb"] if st.setup()["key"] else [])
+    if isinstance(st, Stash):
+        sites.append("adm")
+    per = dict((s, decide_match(search_site(st, s, title, ctx, notes))) for s in sites)
+    use = (per.get("ade") or {}).get("use") or (per.get("tpdb") or {}).get("use")
+    choices = [c for p in per.values() for c in p["choices"]]
+    if isinstance(st, Stash) and st.setup().get("stashdb") and not use:
+        sites.append("stashdb")
+        try:
+            choices.extend(stashdb_hints(st, title, notes))
+        except Exception as exc:
+            notes.append("StashDB: " + type(exc).__name__)
+    # Marketplace and scene-discovered DVDs always require confirmation.
+    choices = sorted({x["key"]: x for x in reversed(choices)}.values(), key=lambda x: -x["score"])
+    if choices and choices[0]["score"] >= SURE:
+        choices = [x for x in choices if x["score"] >= SURE - SURE_GAP]
+    if title_norm(title)["vol"] is not None and len(choices) > 1:
+        use = None
+    return use, choices, sites
+
+
+def with_studio(st, movie):
+    # ThePornDB names a studio ("site"); the one Stash has, by name or alias
+    if movie and movie.get("studio") and not movie.get("studio_id"):
+        try:
+            movie["studio_id"] = st.find_one("studio", movie["studio"])
+        except Exception:
+            pass
+    return movie
+
+
+def lookup(st, cand):
+    """Everything known about one movie: Stash's group scraper on the best
+    link it can read, ThePornDB, and a search by name when the links give
+    nothing (a clear match is used, otherwise the closest few come back)."""
+    notes, scraped, movie, choices, searched = [], None, None, [], []
+    pick = cand.get("pick")
+    links = sorted(links_of(cand, pick), key=lambda l: SRC_ORDER.index(l["src"]) if l["src"] in SRC_ORDER else 9)
+    for l in links:
+        if l["src"] == "tpdb" or not st.scraper_for(l["url"]):
+            continue
+        try:
+            scraped = st.scrape_group(l["url"])
+            if scraped and scraped.get("name"):
+                break
+        except Exception as e:
+            notes.append("%s: %s" % (SRC_NAME[l["src"]], e))
+    if not scraped:
+        missing = sorted(set(SRC_NAME[l["src"]] for l in links if l["src"] != "tpdb" and not st.scraper_for(l["url"])))
+        if missing:
+            notes.append("No group scraper installed for %s" % ", ".join(missing))
+    if st.setup()["key"]:
+        try:
+            movie = tpdb_for(st, cand, links)
+        except Exception as e:
+            notes.append("ThePornDB: %s" % e)
+    with_studio(st, movie)
+    if not scraped and not movie and not pick:
+        use, choices, searched = name_search(st, cand, cand.get("title") or "", notes)
+        if use:
+            pick = {"src": use["src"], "url": use["url"], "title": use["title"], "score": use["score"], "auto": True}
+            l = movie_key_of(pick["url"])
+            try:
+                if l and l["src"] == "tpdb":
+                    movie = with_studio(st, tpdb_get_movie(st, l["key"][5:]))
+                elif l:
+                    scraped = st.scrape_group(pick["url"])
+            except Exception as e:
+                notes.append("%s: %s" % (SRC_NAME.get(l["src"] if l else "", "?"), e))
+    # chapters: Adult Empire's scene times, from its movie page
+    ae = None
+    if cand.get("needMovie"):
+        for l in links:
+            if l["src"] == "ade":
+                ae, err = ae_movie_scenes(l["url"])
+                if err:
+                    notes.append(err)
+                if ae and ae["scenes"]:
+                    break
+    # chapters need ThePornDB's scene list even when another site gave the
+    # details: find the movie there by name (a clear match only)
+    if cand.get("needMovie") and not movie and not (ae and len(ae["scenes"]) >= 2) and st.setup()["key"]:
+        title = (scraped or {}).get("name") or cand.get("title") or ""
+        d = decide_match(search_site(st, "tpdb", title, context_of(cand), notes))
+        if d["use"]:
+            try:
+                movie = with_studio(st, tpdb_get_movie(st, d["use"]["url"].rsplit("/", 1)[-1]))
+            except Exception as e:
+                notes.append("ThePornDB: %s" % e)
+    return {"scraped": scraped, "movie": movie, "notes": notes, "pick": pick, "choices": choices, "searched": searched, "ae": ae}
+
+
+# ═══ Saving one movie ═════════════════════════════════════════════════════════
+
+def tpdb_scene_details(st, tsc):
+    d = st.tpdb("/scenes/%s" % urllib.parse.quote(tsc["id"] or tsc["ids"][0], safe="")) or {}
+    perf = []
+    for p in d.get("performers") or []:
+        nm = ((p.get("parent") or {}).get("name")) or p.get("name")
+        if nm:
+            perf.append(nm)
+    return {"id": str(d.get("id") or tsc.get("id") or ""), "title": d.get("title") or tsc.get("title") or "", "description": d.get("description") or "",
+            "date": d.get("date") or "", "performers": perf, "tags": [t.get("name") for t in d.get("tags") or [] if t.get("name")],
+            "studio": (d.get("site") or {}).get("name") or "", "url": d.get("url") or "",
+            "tpdb_url": "https://theporndb.net/scenes/%s" % d["slug"] if d.get("slug") else ""}
+
+
+def parked_note(n):
+    return "%d tag%s left out (parked in Tags Toolkit)" % (n, "" if n == 1 else "s")
+
+
+def apply_movie(st, job, opts, batch_id):
+    """Make (or fill in) one movie and put its scenes in it. Every change is
+    logged in the batch before it is made."""
+    cand = job["cand"]
+    r = job.get("look") or lookup(st, cand)
+    pick = cand.get("pick") or r.get("pick")
+    if not r.get("scraped") and not r.get("movie") and r.get("choices") and not pick:
+        return {"status": "skipped", "why": "needs your pick"}
+    links = links_of(cand, pick)
+    scraped = r.get("scraped")
+    # a cached look-up has no covers: read them again
+    if scraped and (scraped.get("front_image") == "1" or scraped.get("back_image") == "1"):
+        l = next((x for x in sorted(links, key=lambda l: SRC_ORDER.index(l["src"]) if l["src"] in SRC_ORDER else 9)
+                  if x["src"] != "tpdb" and st.scraper_for(x["url"])), None)
+        try:
+            scraped = (st.scrape_group(l["url"]) if l else None) or scraped
+        except Exception:
+            pass
+        for k in ("front_image", "back_image"):
+            if scraped.get(k) == "1":
+                scraped[k] = ""
+    movie = r.get("movie")
+    d = merge_details(cand.get("title"), links, scraped, movie, st.parked())
+    # a studio the scraper named but did not match: Stash may know it by an
+    # alias; or, when the user asked, it is made (and undo removes it)
+    if not d["studio_id"] and d["studio_name"]:
+        d["studio_id"] = st.find_one("studio", d["studio_name"])
+        if not d["studio_id"] and opts.get("makeStudios"):
+            sid = str(st.q("mutation ($i: StudioCreateInput!) { studioCreate(input: $i) { id } }", {"i": {"name": d["studio_name"]}})["studioCreate"]["id"])
+            # 1.10.0 (audit 2026-12-10, D7): a studio History could not take in is deleted again
+            log_into(st, batch_id, lambda b: dict(b, studios=(b.get("studios") or []) + [sid]),
+                     undo=lambda: st.q("mutation ($i: StudioDestroyInput!) { studioDestroy(input: $i) }", {"i": {"id": sid}}))
+            st.cache[("studio", lc(d["studio_name"]))] = sid
+            d["studio_id"] = sid
+    order = dict((str(k), int(v)) for k, v in (job.get("order") or {}).items()) or scene_order(cand, movie)
+    fresh = st.scenes([x["id"] for x in cand["scenes"]])
+    gid = job.get("group_id")
+    made = False
+    if gid:
+        g = st.group(gid)
+        if not g:
+            return {"status": "failed", "why": "the movie is gone from Stash"}
+        up, _ = gap_fill(g, d)
+        # `after`: what this save writes, so Undo takes off only that (the
+        # shared undo-by-difference rule, audit 2026-11-03)
+        gb = group_before(g, up)
+        log_into(st, batch_id, lambda b: dict(b, groups=b["groups"] + [{"id": gid, "made": False, "before": gb,
+                                                                         "after": dict((k, up[k]) for k in gb)}]))
+        if up:
+            st.q("mutation ($i: GroupUpdateInput!) { groupUpdate(input: $i) { id } }", {"i": dict(up, id=gid)})
+        gstudio = str(g["studio"]["id"]) if g.get("studio") else None
+    else:
+        inp = {"name": d["name"] or cand.get("title") or "Untitled movie", "urls": d["urls"]}
+        for k in ("aliases", "date", "director", "synopsis", "front_image", "back_image"):
+            if d.get(k):
+                inp[k] = d[k]
+        if d.get("duration"):
+            inp["duration"] = d["duration"]
+        if d.get("studio_id"):
+            inp["studio_id"] = d["studio_id"]
+        if d.get("tag_ids"):
+            inp["tag_ids"] = d["tag_ids"]
+        gid = str(st.q("mutation ($i: GroupCreateInput!) { groupCreate(input: $i) { id } }", {"i": inp})["groupCreate"]["id"])
+        made = True
+        # 1.10.0 (audit 2026-12-10, D7): a movie History could not take in is deleted again
+        log_into(st, batch_id, lambda b: dict(b, groups=b["groups"] + [{"id": gid, "made": True, "name": inp["name"]}]),
+                 undo=lambda: st.q("mutation ($i: GroupDestroyInput!) { groupDestroy(input: $i) }", {"i": {"id": gid}}))
+        gstudio = None
+    endpoint = st.setup()["endpoint"]
+    ups, log, scraped_n, notes = [], [], 0, []
+    if d.get("parked_tags"):
+        notes.append(parked_note(len(d["parked_tags"])))
+    for x in cand["scenes"]:
+        s = fresh.get(str(x["id"]))
+        if not s:
+            continue
+        up = {}
+        cur = next((g for g in s.get("groups") or [] if str(g["group"]["id"]) == gid), None)
+        if job.get("renumber", True):
+            # making: the numbers the user saw and could change
+            want = order.get(str(x["id"]))
+            if not cur or (want and cur.get("scene_index") != want):
+                up["groups"] = with_group(s.get("groups"), gid, want)
+        else:
+            # filling in: a number already set stays; a missing one only from
+            # the movie's scene list or the file name, never a guess
+            known = tpdb_index_of(x, x.get("n"), movie) or x.get("n")
+            want = cur.get("scene_index") if cur and cur.get("scene_index") else known
+            if not cur or (cur.get("scene_index") is None and known):
+                up["groups"] = with_group(s.get("groups"), gid, known)
+        if opts.get("fillScenes", True):
+            up.update(scene_fill(s, d, gstudio))
+        if opts.get("movieTags") and d.get("tag_ids"):
+            have = [str(t["id"]) for t in s.get("tags") or []]
+            more = [t for t in d["tag_ids"] if t not in have]
+            if more:
+                up["tag_ids"] = have + more
+        if opts.get("scrapeScenes") and movie and movie.get("scenes") and want and want <= len(movie["scenes"]):
+            try:
+                tsc = tpdb_scene_details(st, movie["scenes"][want - 1])
+                tids = [i for i in (st.find_one("tag", n) for n in tsc["tags"]) if i]
+                res = {"performer_ids": [i for i in (st.find_one("performer", n) for n in tsc["performers"]) if i],
+                       "tag_ids": [i for i in tids if i not in st.parked()],
+                       "studio_id": st.find_one("studio", tsc["studio"]) if tsc["studio"] else None}
+                merged = dict(s)
+                if "tag_ids" in up:          # the movie's tags were added above
+                    merged["tags"] = [{"id": t} for t in up["tag_ids"]]
+                sup, what = scene_scrape_update(merged, tsc, res, d["name"], endpoint)
+                if "studio_id" in up:
+                    sup.pop("studio_id", None)
+                up.update(sup)
+                if what:
+                    scraped_n += 1
+                if len(tids) > len(res["tag_ids"]):
+                    notes.append(parked_note(len(tids) - len(res["tag_ids"])))
+                missing = len(tsc["performers"]) - len(res["performer_ids"])
+                if missing > 0:
+                    notes.append("%d performer%s not in Stash" % (missing, "" if missing == 1 else "s"))
+            except Exception as e:
+                notes.append("scene %s: %s" % (want, e))
+        if up:
+            log.append({"id": str(x["id"]), "before": scene_before(s), "fields": sorted(up.keys()), "after": dict((k, up[k]) for k in up)})
+            ups.append(dict(up, id=str(x["id"])))
+    if log:
+        log_into(st, batch_id, lambda b: dict(b, scenes=b["scenes"] + log))
+    for u in ups:
+        st.q("mutation ($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }", {"i": u})
+    return {"status": "done", "made": made, "group_id": gid, "name": d["name"] or cand.get("title"), "scenes": len(ups),
+            "scraped": scraped_n, "notes": sorted(set(notes))[:4]}
+
+
+# ═══ The scan (1.3.0): every movie looked up, kept for the page ═══════════════
+
+def results_path(st):
+    return os.path.join(st.plugin_dir, RESULTS)
+
+
+def read_results(path):
+    # a look-up cache, not the user's data: an unreadable file starts over
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d["movies"] if isinstance(d, dict) and isinstance(d.get("movies"), dict) else {}
+
+
+def write_results(path, movies):
+    # whole or not at all: the page may read it at any moment
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"v": 1, "movies": movies}, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def results_since(scenes, since, ids=None, limit=300):
+    """Entries changed after `since` (ms, the file's own clock), oldest
+    first, at most `limit` (never cutting a group with one time in two).
+    `next` is the `since` for the following call."""
+    want = set(str(i) for i in ids) if ids else None
+    items = sorted(((int(v.get("at") or 0), k) for k, v in scenes.items() if int(v.get("at") or 0) > since and (want is None or k in want)))
+    more = False
+    if len(items) > limit:
+        cut = items[limit - 1][0]
+        kept = [x for x in items if x[0] <= cut]
+        more = len(kept) < len(items)
+        items = kept
+    return {"scenes": dict((k, scenes[k]) for _a, k in items), "next": items[-1][0] if items else since, "more": more}
+
+
+def lean_look(r):
+    """A look-up as the page keeps it (its leanLook): covers are data URLs
+    of a few hundred KB, so only whether there is one; Adult Empire's scene
+    times are read again when chapters need them."""
+    sc = r.get("scraped")
+    if sc:
+        sc = dict(sc, front_image="1" if sc.get("front_image") else "", back_image="1" if sc.get("back_image") else "")
+    return {"scraped": sc, "movie": r.get("movie"), "pick": r.get("pick"), "notes": r.get("notes") or [], "choices": r.get("choices") or [],
+            "searched": r.get("searched") or []}
+
+
+def scan_status(r):
+    """The page's statusOf for a look-up: matched by name (a clear match the
+    search chose), found (a link or ThePornDB gave the movie), a pick (the
+    closest few), nothing found."""
+    p = r.get("pick")
+    if p and not p.get("none") and p.get("auto"):
+        return "byname"
+    if r.get("scraped") or r.get("movie"):
+        return "found"
+    if r.get("choices") and not p:
+        return "pick"
+    return "notfound"
+
+
+def run_scan(st, plan):
+    """Look every movie candidate up (`items`: the page's candPayload with
+    its `sig`), one at a time, and keep each in the results file. Reads
+    only: nothing in Stash is changed. A movie scanned in the last 14 days
+    from the same reading is skipped unless `again`. Like the page, a
+    look-up where ThePornDB or Adult Empire failed is not kept, so the next
+    scan asks again. Progress in the config key `run` (kind "scan")."""
+    run_id = plan["id"]
+    items = [x for x in plan.get("items") or [] if isinstance(x, dict) and x.get("key")]
+    again = bool(plan.get("again"))
+    st.run_id = run_id
+    status = {"id": run_id, "kind": "scan", "label": plan.get("label") or "", "total": len(items), "done": 0, "found": 0, "byname": 0, "pick": 0,
+              "notfound": 0, "skipped": 0, "failed": 0, "now": "", "startedAt": int(time.time() * 1000), "results": []}
+    path = results_path(st)
+    store = read_results(path)
+    clock = {"saved": 0.0, "stop": 0.0, "flushed": time.time(), "dirty": False}
+
+    def save(stopped=False, finished=False):
+        status["at"] = int(time.time() * 1000)
+        if finished:
+            status["finishedAt"] = status["at"]
+            status["stopped"] = stopped
+        clock["saved"] = time.time()
+
+        def put(mine):
+            mine["run"] = json.dumps(status)
+            return mine
+        st.update_config(put)
+
+    def flush(force=False):
+        if clock["dirty"] and (force or time.time() - clock["flushed"] >= 30):
+            try:
+                write_results(path, store)
+            except Exception as e:
+                say("w", "Could not write %s: %s" % (path, e))
+            clock["flushed"] = time.time()
+            clock["dirty"] = False
+
+    save()
+    for i, cand in enumerate(items):
+        if time.time() - clock["stop"] >= STOP_EVERY:
+            clock["stop"] = time.time()
+            st.config()
+            if run_id in st.stops:
+                say("i", "Stopped by the user after %d of %d." % (i, len(items)))
+                flush(True)
+                save(stopped=True, finished=True)
+                return status
+        key, title = str(cand["key"]), cand.get("title") or "?"
+        status["now"] = title
+        status["done"] += 1
+        say("p", "%.4f" % (float(i) / max(1, len(items))))
+        old = store.get(key)
+        now = int(time.time() * 1000)
+        if (not again and old and old.get("v") == CACHE_V and old.get("sig") == cand.get("sig")
+                and int(old.get("at") or 0) > now - LOOK_DAYS * 86400000):
+            status["skipped"] += 1
+            continue
+        try:
+            r = lookup(st, cand)
+        except Exception as e:
+            status["failed"] += 1
+            status["results"] = (status["results"] + [{"key": key, "title": title, "status": "failed", "why": str(e)}])[-200:]
+            continue
+        k = scan_status(r)
+        status[k] += 1
+        if any(re.match(r"^(ThePornDB|Adult Empire|Adult DVD Marketplace|Adult Film Database)", n) for n in r.get("notes") or []):
+            status["results"] = (status["results"] + [{"key": key, "title": title, "status": "failed", "why": "; ".join(r["notes"])}])[-200:]
+        else:
+            store[key] = dict(lean_look(r), v=CACHE_V, at=int(time.time() * 1000), sig=cand.get("sig") or "", status=k)
+            clock["dirty"] = True
+        if time.time() - clock["saved"] >= 5:
+            save()
+        flush()
+    flush(True)
+    status["now"] = ""
+    say("p", "1")
+    say("i", "Done: %d found, %d by name, %d to pick, %d not found." % (status["found"], status["byname"], status["pick"], status["notfound"]))
+    save(finished=True)
+    return status
+
+
+# ═══ The scan planned here (1.6.0): the "Scan for movies" task ════════════════
+# The page's scan (Find's Scan, the hub's scan()) builds its list in the
+# browser. These are the page's rules, so a scan can also start from
+# Stash's task list, a schedule or Tasks Toolkit with no page open:
+# buildCandidates, candidateState, visible, statusFor, candPayloadOf,
+# scanSig, scanList and scanPlanOf in Movies.js, rule for rule.
+
+# the page's FINDERS: only the scenes that can belong to a movie
+SCAN_FINDERS = [
+    {"url": {"value": "iafd.com/title.rme", "modifier": "INCLUDES"}},
+    {"url": {"value": "data18.com/movies/", "modifier": "INCLUDES"}},
+    {"url": {"value": "adultdvdmarketplace.com/", "modifier": "INCLUDES"}},
+    {"url": {"value": "adultfilmdatabase.com/video/", "modifier": "INCLUDES"}},
+    {"url": {"value": "adultempire.com/", "modifier": "INCLUDES"}},
+    {"url": {"value": "adultdvdempire.com/", "modifier": "INCLUDES"}},
+    {"url": {"value": "theporndb.net/movies/", "modifier": "INCLUDES"}},
+    {"path": {"value": "(?i)(scene|sc|szene|escena)[ ._#-]*0*[0-9]{1,2}([^0-9]|$)", "modifier": "MATCHES_REGEX"}},
+    {"title": {"value": "(?i)(scene|sc|szene|escena)[ ._#-]*0*[0-9]{1,2}([^0-9]|$)", "modifier": "MATCHES_REGEX"}},
+    {"duration": {"value": FULL_SEC, "modifier": "GREATER_THAN"}},
+]
+SCAN_SCENE = """id title date director studio { id name } urls files { basename duration } groups { group { id name } scene_index }
+    stash_ids { endpoint stash_id } performers { name }"""
+SCAN_TASK = "Scan for movies"
+
+
+def scene_name_of(s):
+    for t in [s.get("title")] + [f.get("basename") for f in (s.get("files") or [])]:
+        r = scene_number_of(t)
+        if r:
+            return r
+    return None
+
+
+def _loc(t):
+    # near enough to the page's localeCompare for the list's order: case
+    # folded first, lower case before upper on a tie
+    t = str(t or "")
+    return (t.lower(), t.swapcase())
+
+
+def _title_from_scenes(scenes):
+    s = scenes[0]["scene"] if scenes else None
+    if not s:
+        return ""
+    t = s.get("title") or ((s.get("files") or [{}])[0].get("basename") if s.get("files") else "") or ""
+    return re.sub(r"[._]+", " ", re.sub(r"\.[a-z0-9]{2,4}$", "", str(t), flags=re.I)).strip()
+
+
+def build_candidates(scenes, groups):
+    """Movies.js buildCandidates: scenes into movies by movie links, then
+    by the title in their file names; existing groups by link or name."""
+    parent = {}
+
+    def add(k):
+        if k not in parent:
+            parent[k] = k
+
+    def find(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def union(a, b):
+        add(a)
+        add(b)
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+    rows = []
+    for s in scenes or []:
+        links = []
+        for u in s.get("urls") or []:
+            m = movie_key_of(u)
+            if m and not any(x["key"] == m["key"] for x in links):
+                links.append(m)
+        nm = scene_name_of(s)
+        if not links and not nm:
+            continue
+        for l in links:
+            add(l["key"])
+        for i in range(1, len(links)):
+            union(links[0]["key"], links[i]["key"])
+        rows.append({"s": s, "links": links, "nm": nm})
+    by_name = {}
+    for r in rows:
+        if r["nm"]:
+            by_name.setdefault("n:" + norm(r["nm"]["title"]), []).append(r)
+    for k, lst in by_name.items():
+        add(k)
+        roots = set(find(r["links"][0]["key"]) for r in lst if r["links"])
+        if len(roots) <= 1:
+            for r in lst:
+                union(k, r["links"][0]["key"] if r["links"] else k)
+    out = {}
+    for r in rows:
+        root = find(r["links"][0]["key"] if r["links"] else "n:" + norm(r["nm"]["title"]))
+        c = out.setdefault(root, {"key": root, "links": [], "names": [], "scenes": []})
+        for l in r["links"]:
+            if not any(x["key"] == l["key"] for x in c["links"]):
+                c["links"].append(l)
+        if r["nm"]:
+            c["names"].append(r["nm"]["title"])
+        c["scenes"].append({"id": str(r["s"]["id"]), "n": r["nm"]["n"] if r["nm"] else None, "scene": r["s"]})
+    g_by_key, g_by_name = {}, {}
+    for g in groups or []:
+        for u in g.get("urls") or []:
+            m = movie_key_of(u)
+            if m:
+                g_by_key[m["key"]] = g
+        g_by_name[norm(g.get("name"))] = g
+    lst = []
+    for c in out.values():
+        counts = {}
+        for n in c["names"]:
+            counts[n] = counts.get(n, 0) + 1
+        best = sorted(counts.items(), key=lambda kv: -kv[1])
+        c["title"] = best[0][0] if best else _title_from_scenes(c["scenes"])
+        c["group"] = next((g_by_key[l["key"]] for l in c["links"] if g_by_key.get(l["key"])), None) or g_by_name.get(norm(c["title"]))
+        for x in c["scenes"]:
+            x["inGroup"] = bool(c["group"]) and any(str(((sg or {}).get("group") or {}).get("id")) == str(c["group"]["id"])
+                                                   for sg in x["scene"].get("groups") or [])
+        c["full"] = any(dur_of(x["scene"]) >= FULL_SEC for x in c["scenes"]) and (len(c["names"]) > 0 or any(l["src"] != "iafd" for l in c["links"]))
+        c["byName"] = not c["links"]
+        c["scenes"].sort(key=lambda x: (x["n"] if x["n"] is not None else 99, _loc(x["scene"].get("title"))))
+        lst.append(c)
+    lst.sort(key=lambda c: (-len(c["scenes"]), _loc(c["title"])))
+    return lst
+
+
+def candidate_state(c):
+    if not [x for x in c["scenes"] if not x.get("inGroup")]:
+        return "done"
+    if c.get("group"):
+        return "add"
+    if len(c["scenes"]) >= 2:
+        return "multi"
+    if c.get("full"):
+        return "full"
+    return "single"
+
+
+def visible(c):
+    return candidate_state(c) not in ("done", "single")
+
+
+def scan_sig(c):
+    return "|".join([c.get("title") or "", ",".join(sorted(l["url"] for l in c.get("links") or []))])
+
+
+def cand_payload(c, pick=None):
+    def scn(x):
+        s = x["scene"]
+        return {"id": x["id"], "n": x["n"], "urls": s.get("urls") or [], "stash_ids": s.get("stash_ids") or [],
+                "studio": {"name": s["studio"]["name"]} if s.get("studio") else None, "date": s.get("date") or "",
+                "performers": [{"name": p.get("name")} for p in s.get("performers") or []],
+                "files": [{"duration": f.get("duration"), "basename": f.get("basename")} for f in s.get("files") or []]}
+    g = c.get("group")
+    return {"key": c["key"], "title": c["title"], "links": c["links"], "pick": pick or None,
+            "group": {"studio": {"name": g["studio"]["name"]} if g.get("studio") else None} if g else None,
+            "scenes": [scn(x) for x in c["scenes"]]}
+
+
+def scanned(c, results):
+    """The scan's result for this movie as the page takes it (mergeScan):
+    this look-up's shape, made from the movie as it reads now, any age."""
+    e = (results or {}).get(c["key"])
+    return e if isinstance(e, dict) and e.get("v") == CACHE_V and e.get("sig") == scan_sig(c) else None
+
+
+def server_plan(scenes, groups, results, now, again=False):
+    """The plan the page's scan would start: mirrored in Movies.js
+    (scanList + scanPlanOf); scripts/fixtures/scanplan_movies.json keeps
+    them aligned. The movies Find lists that are not scanned yet, or with
+    `again` every one. "Scanned" is the results file (what the page pulls
+    and merges); single look-ups kept in one browser are not on the
+    server. run_scan still skips one scanned in the last 14 days unless
+    `again`. None when there is nothing to scan."""
+    cands = build_candidates(scenes, groups)
+    lst = [c for c in cands if visible(c) and (again or scanned(c, results) is None)]
+    if not lst:
+        return None
+    return {"id": "r%d" % now, "kind": "scan", "label": "Scan again" if again else "Movies in your scenes", "again": bool(again),
+            "items": [dict(cand_payload(c), sig=scan_sig(c)) for c in lst]}
+
+
+def run_busy(mine, queue):
+    """The page's hubBusy after its pollRun: a run not finished whose task
+    is still in Stash's queue. One whose task is gone (Stash restarted, or
+    it was stopped from the task list) does not block."""
+    try:
+        r = json.loads(mine.get("run") or "null")
+    except Exception:
+        r = None
+    job = str(mine.get("runJob") or "")
+    if not isinstance(r, dict) or r.get("finishedAt") or not job:
+        return ""
+    if not any(str((j or {}).get("id")) == job for j in queue or []):
+        return ""
+    return "Another Movies Toolkit job is running: wait for it to finish, or stop it on its page."
+
+
+# ═══ A background run (a Stash task) ══════════════════════════════════════════
+
+def run_plan(st, plan):
+    """A run started on the page: the scan (1.3.0, reads only), or making
+    or filling in movies (writes, with undo)."""
+    if plan.get("kind") == "scan":
+        return run_scan(st, plan)
+    run_id = plan["id"]
+    jobs = plan.get("jobs") or []
+    opts = plan.get("opts") or {}
+    batch_id = plan.get("batch") or "b%d" % int(time.time() * 1000)
+    st.run_id = run_id
+    st.ensure_batch(batch_id, plan.get("kind") or "find", plan.get("label") or "Movies run")
+    status = {"id": run_id, "kind": plan.get("kind") or "make", "total": len(jobs), "done": 0, "skipped": 0, "failed": 0, "scenes": 0, "scraped": 0,
+              "now": "", "startedAt": int(time.time() * 1000), "results": [], "label": plan.get("label") or "",
+              # 1.8.0 (audit 2026-11-10): the page's end card offers this batch's Undo
+              "batch": batch_id}
+
+    def save(stopped=False, finished=False):
+        status["at"] = int(time.time() * 1000)
+        if finished:
+            status["finishedAt"] = status["at"]
+            status["stopped"] = stopped
+
+        def put(mine):
+            mine["run"] = json.dumps(status)
+            return mine
+        st.update_config(put)
+    save()
+    for i, job in enumerate(jobs):
+        mine = st.config()
+        # any read that saw the Stop counts (Stash.config remembers it); an
+        # Undo of this very run (from a page that missed it) is a Stop too
+        if batch_undone(mine, batch_id):
+            st.stops.add(run_id)
+        if run_id in st.stops:
+            say("i", "Stopped by the user after %d of %d." % (i, len(jobs)))
+            save(stopped=True, finished=True)
+            return status
+        title = job["cand"].get("title") or "?"
+        status["now"] = title
+        say("p", "%.4f" % (float(i) / max(1, len(jobs))))
+        say("i", "Movie %d of %d: %s" % (i + 1, len(jobs), title))
+        try:
+            r = apply_movie(st, job, opts, batch_id)
+        except Exception as e:
+            r = {"status": "failed", "why": str(e)}
+        key = {"done": "done", "skipped": "skipped"}.get(r["status"], "failed")
+        status[key] += 1
+        status["scenes"] += r.get("scenes") or 0
+        status["scraped"] += r.get("scraped") or 0
+        if r["status"] != "done" or r.get("notes"):
+            status["results"] = (status["results"] + [{"key": job["cand"].get("key"), "title": title, "status": r["status"],
+                                                       "why": r.get("why") or "; ".join(r.get("notes") or [])}])[-200:]
+        if (i + 1) % 3 == 0 or r["status"] != "done":
+            save()
+    status["now"] = ""
+    say("p", "1")
+    save(finished=True)
+    return status
+
+
+def own_job(st, task):
+    """This task's job id in Stash's queue, or "": a scan planned on the
+    server writes it as runJob, so the toolkit's page sees the run alive."""
+    try:
+        q = (st.q("{ jobQueue { id status description } }") or {}).get("jobQueue") or []
+    except Exception:
+        return ""
+    mine = [j for j in q if j.get("status") == "RUNNING" and str(j.get("description") or "").endswith(task)]
+    return str(mine[0].get("id")) if len(mine) == 1 else ""
+
+
+def scan_here(st, again=False):
+    """The "Scan for movies" task: the plan the page's Scan would start
+    (server_plan), then the same run_scan. Refused while another job of
+    ours runs; nothing to scan is an answer, not an error."""
+    mine = st.config()
+    try:
+        queue = (st.q("{ jobQueue { id status } }") or {}).get("jobQueue") or []
+    except Exception:
+        queue = []
+    busy = run_busy(mine, queue)
+    if busy:
+        return None, busy
+    scenes = {}
+    for f in SCAN_FINDERS:
+        d = st.q("query ($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: -1}) { scenes { %s } } }" % SCAN_SCENE, {"f": f})
+        for s in (d.get("findScenes") or {}).get("scenes") or []:
+            scenes[str(s["id"])] = s
+    d = st.q('{ findGroups(filter: {per_page: -1, sort: "name", direction: ASC}) { groups { id name urls studio { id name } } } }')
+    groups = [dict(g, id=str(g["id"])) for g in (d.get("findGroups") or {}).get("groups") or []]
+    plan = server_plan(list(scenes.values()), groups, read_results(results_path(st)), int(time.time() * 1000), again)
+    if not plan:
+        msg = ("Nothing to scan: every movie in your scenes is made." if again
+               else "Nothing to scan: every movie in your scenes is scanned or made.")
+        say("i", msg)
+        return {"status": "nothing", "message": msg}, None
+    n = len(plan["items"])
+    say("i", "Scanning %d movie%s, planned on the server. It only reads: nothing is made." % (n, "" if n == 1 else "s"))
+    # the page's startScan writes this before the task starts; here the
+    # task is already running, so its own job id goes in at once
+    blank = {"id": plan["id"], "label": plan["label"], "total": n, "done": 0, "skipped": 0, "failed": 0, "scenes": 0, "scraped": 0,
+             "now": "", "results": [], "startedAt": int(time.time() * 1000), "here": False,
+             "kind": "scan", "found": 0, "byname": 0, "pick": 0, "notfound": 0}
+    job = own_job(st, SCAN_TASK)
+
+    def put(m):
+        return dict(m, run=json.dumps(blank), runStop="", runJob=job)
+    st.update_config(put)
+    status = run_scan(st, plan)
+    return dict(status, planned="server"), None
+
+
+def read_input():
+    """The plugin's input from Stash. Stash writes UTF-8, but Python on
+    Windows reads a pipe in the ANSI code page (cp1252), which garbled every
+    non-Latin text that came in (forum, Performers Toolkit #68: Japanese
+    aliases saved as mojibake). Logs go out as UTF-8 for the same reason: a
+    Japanese name in a log line could not be written in cp1252."""
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    try:
+        raw = sys.stdin.buffer.read()
+    except AttributeError:
+        raw = sys.stdin.read()
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8", "replace")
+    return json.loads(raw or "{}")
+
+
+def main():
+    try:
+        inp = read_input()
+    except Exception:
+        inp = {}
+    args = inp.get("args") or {}
+    mode = args.get("mode")
+    try:
+        if mode == "ping":
+            out, err = {"ok": True, "python": sys.version.split()[0], "version": PLUGIN_VERSION}, None
+        elif mode == "tpdb":
+            out, err = tpdb(args.get("path"), args.get("key"))
+        elif mode == "aesearch":
+            out, err = ae_search(args.get("q"))
+        elif mode == "results":
+            st = Stash(inp.get("server_connection"))
+            r = results_since(read_results(results_path(st)), int(args.get("since") or 0), None, int(args.get("limit") or 300))
+            out, err = {"movies": r["scenes"], "next": r["next"], "more": r["more"], "v": CACHE_V}, None
+        elif mode == "lookup":
+            out, err = lookup(Stash(inp.get("server_connection")), json.loads(args["cand"])), None
+        elif mode == "apply":
+            st = Stash(inp.get("server_connection"))
+            st.ensure_batch(args["batch"], args.get("kind") or "find", args.get("label") or "Movies")
+            out, err = apply_movie(st, json.loads(args["job"]), json.loads(args.get("opts") or "{}"), args["batch"]), None
+        elif mode == "scan":
+            out, err = scan_here(Stash(inp.get("server_connection")), str(args.get("again") or "") in ("1", "true", "True"))
+        elif mode == "run":
+            if not args.get("plan"):
+                # started from Stash's task list rather than the Movies page
+                say("i", "Nothing to do: start it from the Movies Toolkit page (Find: Scan, or Make the ready ones in the background), "
+                    "or run the task Scan for movies.")
+                out, err = {"status": "nothing to do"}, None
+            else:
+                out, err = run_plan(Stash(inp.get("server_connection")), json.loads(args["plan"])), None
+        else:
+            out, err = None, "unknown mode"
+    except Exception as e:
+        out, err = None, str(e)
+    answer(out, err)
+
+
+if __name__ == "__main__":
+    main()

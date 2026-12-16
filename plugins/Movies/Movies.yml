@@ -1,0 +1,39 @@
+name: Movies Toolkit
+description: "Turns your scenes into movies. Scans for the movie each scene belongs to, then makes the ready ones in one go: covers, details, numbered scenes. Fills in your existing movies. Adds chapters to full-movie files. Big jobs run in the background. Everything can be undone."
+version: 1.12.0
+url: https://github.com/NewLouwa/stash-movies-toolkit
+
+# Requests to other sites go through the server: Stash's page policy blocks
+# the browser from calling them.
+exec:
+  - python
+  - "{pluginDir}/Movies.py"
+interface: raw
+
+tasks:
+  - name: Run
+    description: "Not one to start here: the Movies Toolkit page starts it for its background jobs (the scan, making movies, or filling them in)."
+    defaultArgs:
+      mode: run
+  - name: Scan for movies
+    description: "Scans the movies in your scenes not scanned yet, planned here on the server, so it can run from Stash's task list, a schedule or Tasks Toolkit. It only reads. Args: again = 1 scans every movie again."
+    defaultArgs:
+      mode: scan
+
+ui:
+  javascript:
+    - Movies.js
+
+settings:
+  tpdbKey:
+    displayName: ThePornDB API key
+    description: "Only needed when ThePornDB is not one of your stash-boxes (that key is used first). Blank (default): Scenes Toolkit's key is used, when it has one."
+    type: STRING
+  disableChapterKey:
+    displayName: Turn off the C key
+    description: "Off (default): C adds a chapter while watching, Shift+C removes one. On: the keys do nothing. Reload the page after changing."
+    type: BOOLEAN
+  keepGroupsName:
+    displayName: Keep the name Groups
+    description: "Off (default): Stash's Groups are called Movies. On: they keep the name Groups. Reload the page after changing."
+    type: BOOLEAN
