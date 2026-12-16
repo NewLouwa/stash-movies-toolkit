@@ -2,12 +2,12 @@
   {
     "id": "Movies",
     "name": "Movies Toolkit",
-    "version": "1.12.0",
-    "path": "Movies-4efcb6affb88.zip",
-    "date": "2026-12-16 18:41:07",
-    "sha256": "caad4eeaf0c44d070d75718829cf0accdaf0b71a2b4b7e53231b3fbed9e1e940",
+    "version": "1.13.0",
+    "path": "Movies-b1e7a4ac1b54.zip",
+    "date": "2026-12-16 19:12:03",
+    "sha256": "6086920fd3c8990fedc9bde6e6384956036c3346d86dec67ab63df6c66ef7e02",
     "metadata": {
-      "description": "Movies Toolkit build 4efcb6affb88"
+      "description": "Movies Toolkit build b1e7a4ac1b54"
     }
   }
 ]
