@@ -13,6 +13,37 @@ In Stash, open Settings → Plugins, add this package source, then install Movie
 This package uses the original Movies plugin ID. Back up your settings and
 install only one edition. Keep other plugins on their existing sources.
 
+## Changes in 1.15.0
+
+Open **Audit & Repair** (`/movies?tab=audit`) for a local review of groups,
+links, filename titles, release years, studio differences, incomplete metadata
+and overlapping scene assignments. These are review signals. File titles and
+years alone cannot establish the correct edition. Use the individual scene
+check for optional fingerprint lookups.
+
+- Examine a record and choose **Corriger la fiche** to preview a title, date,
+  existing studio ID or URL change. The metadata and order button opens the
+  existing movie editor.
+- Choose the record to keep, then compare one duplicate at a time. Merging
+  removes the redundant group record after confirmation. It requires the same
+  title, non-empty URL list, scene IDs and scene numbers. Additional metadata,
+  tags, covers or parent/child relations on the redundant record can block the
+  operation. No video files are removed.
+- Repair history is separate from the original Make/Fill history. Back up
+  `.audit-repair` in the plugin directory before moving or reinstalling the
+  plugin. It stores private metadata and cover backups locally. Undoing a merge
+  recreates the removed record with a **new ID**, restoring scene associations
+  and their order. Old bookmarks and external references are not rewritten.
+  Avoid concurrent edits from other tools. A change to the previewed data
+  blocks confirmation. Review an interrupted operation before retrying.
+
+Find and By folder now consider shared existing movie membership even when
+filenames differ from scraped titles. Foreground and task writes use a common
+lock and check fresh memberships, resolved links and titles before creation.
+An ambiguous match skips the write. Use Read again after resolving conflicts.
+
+Run `python scripts/test_audit.py` and `node scripts/test_audit.js` offline.
+
 ## Changes in 1.14.0
 
 After checking a movie, select **Valider les actrices…** on an individual

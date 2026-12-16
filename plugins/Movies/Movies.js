@@ -25,7 +25,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "1.14.0";
+  const PLUGIN_VERSION = "1.15.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -424,6 +424,13 @@
   // studios), names join nothing beyond the scenes that have no link.
   // `groups` are Stash's existing groups: a movie one of them has a link to,
   // or the same name, adds to that group rather than making another.
+  function sharedMovie(rows, groups) {
+    if (!rows.length) return null;
+    const ids = new Set((rows[0].groups || []).map(x => String(x.group.id)));
+    if (!ids.size) return null;
+    return (groups || []).find(g => ids.has(String(g.id)) && (g.urls || []).some(movieKeyOf)
+      && rows.every(s => (s.groups || []).some(x => String(x.group.id) === String(g.id)))) || null;
+  }
   function buildCandidates(scenes, groups) {
     const parent = new Map();
     const add = (k) => { if (!parent.has(k)) parent.set(k, k); };
@@ -468,7 +475,7 @@
       for (const n of c.names) counts.set(n, (counts.get(n) || 0) + 1);
       const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
       c.title = best ? best[0] : titleFromScenes(c.scenes);
-      c.group = c.links.map((l) => gByKey.get(l.key)).find(Boolean) || gByName.get(norm(c.title)) || null;
+      c.group = sharedMovie(c.scenes.map(x => x.scene), groups) || c.links.map((l) => gByKey.get(l.key)).find(Boolean) || gByName.get(norm(c.title)) || null;
       for (const x of c.scenes) x.inGroup = !!c.group && (x.scene.groups || []).some((sg) => String(sg.group.id) === String(c.group.id));
       // IAFD lists long web scenes as titles too, so a long file with only
       // an IAFD link is usually one long scene; a DVD site or a "Scene N"
@@ -892,7 +899,7 @@
   // 1.8.0 (audit 2026-11-10): the tab stays in the address (it was stripped
   // after use) and a click on a tab writes it there (tabUrl), so a reload or
   // a copied link opens the same tab.
-  const TAB_NAMES = ["find", "folder", "movies", "chapters", "history", "sources"];
+  const TAB_NAMES = ["find", "folder", "movies", "chapters", "audit", "history", "sources"];
   function tabFromUrl(search) {
     const q = new URLSearchParams(search || "");
     const t = q.get("tab");
@@ -1196,7 +1203,7 @@
     const loose = (scenes || []).filter((s) => !seen.has(String(s.id)));
     const gByName = new Map((groups || []).map((g) => [norm(g.name), g]));
     const mk = (k, title, list, full) => {
-      const group = gByName.get(norm(title)) || null;
+      const group = sharedMovie(list, groups) || gByName.get(norm(title)) || null;
       const sc = list.map((s) => ({ id: String(s.id), n: full ? null : leadNumber(((s.files || [])[0] || {}).basename), scene: s,
         inGroup: !!group && (s.groups || []).some((sg) => String(sg.group.id) === String(group.id)) }));
       sc.sort((a, b) => (a.n ?? 99) - (b.n ?? 99) || String(((a.scene.files || [])[0] || {}).basename || "").localeCompare(String(((b.scene.files || [])[0] || {}).basename || "")));
@@ -2373,7 +2380,7 @@
   // 1.8.0 (audit 2026-11-10): Sources, last, as in the other toolkits
   // 1.9.0: By folder, beside Find (a forum request)
   // 1.9.4 (plan 2026-12-05): the last tab is Settings with the cog, as in Performers Toolkit (its key stays `sources`)
-  const TABS = [["find", "Find", "search", "bl"], ["folder", "By folder", "folder", "ye"], ["movies", "Your movies", "film", "or"], ["chapters", "Chapters", "flag", "gr"], ["history", "History", "undo", "pu"],
+  const TABS = [["find", "Find", "search", "bl"], ["folder", "By folder", "folder", "ye"], ["movies", "Your movies", "film", "or"], ["chapters", "Chapters", "flag", "gr"], ["audit", "Audit & Repair", "search", "gr"], ["history", "History", "undo", "pu"],
     ["sources", "Settings", "cog", "gr"]];
 
   // Keyboard ownership (audit K3, 2026-11-03): while a sheet of /movies or
@@ -2404,7 +2411,7 @@
     if (S.err) body = `<div class="mv-card mv-err">Movies could not read your library: ${esc(S.err)} <button class="mv-link" data-act="retry">Try again</button></div>`;
     else if (S.tab === "movies" && S.focusId) body = renderFocus();
     else if (!in1) body = loadingHtml(S.reading || "Reading your movies…");
-    else body = ({ find: renderFind, folder: renderFolder, movies: renderMovies, chapters: renderChapters, history: renderHistory, sources: renderSources }[S.tab] || renderFind)();
+    else body = ({ audit: renderAudit, find: renderFind, folder: renderFolder, movies: renderMovies, chapters: renderChapters, history: renderHistory, sources: renderSources }[S.tab] || renderFind)();
     // 1.8.0 (audit 2026-11-10): the tab strip is a tablist, each tab says whether it is the one shown
     // 1.9.1: --mv-navb, Stash's navbar at the bottom on phones: the sticky apply bar sits above it (it was hidden behind it)
     pageEl.innerHTML = `<div class="mv" data-tab="${S.tab}" style="--mv-navb:${navBottom()}px">
@@ -2420,6 +2427,7 @@
       ${body}
       ${S.sheet ? sheetHtml() : ""}</div>`;
     tabsInView();
+    if (S.tab === "audit") filterAudit();
     if (S.tab === "sources" && !settingsShown) SETTINGS.forget();
     settingsShown = S.tab === "sources";
     if (settingsShown) SETTINGS.mount(pageEl.querySelector("[data-sxs-host]"));
@@ -3558,6 +3566,187 @@
 
   // ── History ────────────────────────────────────────────────────────────────
 
+  // Audit is read-only until a per-record preview is explicitly confirmed.
+  const auditUI = { filter: "all", query: "", selected: "", busy: false, events: null, error: "" };
+  const auditOp = command => serverOp("auditRepair", {command: JSON.stringify(command)});
+  function auditRows(groups) {
+    const bySignature = new Map(), byLink = new Map(), byScene = new Map();
+    const add = (map, key, row) => { if (!map.has(key)) map.set(key, []); map.get(key).push(row); };
+    const rows = groups.map(g => {
+      const scenes = g.scenes || [], issues = [], conflicts = new Set(), missing = [];
+      const slots = scenes.map(s => [String(s.id), (s.groups || []).find(x => String(x.group.id) === String(g.id))?.scene_index ?? null])
+        .sort((a,b) => a[0].localeCompare(b[0]));
+      const urls = [...(g.urls || [])].sort();
+      const signature = JSON.stringify([g.name, urls, slots]);
+      const row = {g, signature, slots, issues, conflicts, missing, twins: [], titles: new Set(), years: new Set()};
+      if (slots.length && urls.length) add(bySignature, signature, row);
+      for (const url of urls) add(byLink, movieKeyOf(url)?.key || url, row);
+      if (!g.date) missing.push("date");
+      if (!g.studio) missing.push("studio");
+      if (!urls.length) missing.push("lien");
+      if (!hasCover(g.front_image_path)) missing.push("recto");
+      if (!hasCover(g.back_image_path)) missing.push("verso");
+      const noCast = scenes.filter(s => !s.performers?.length).length;
+      if (noCast) missing.push(noCast + " sans distribution");
+      const numbers = slots.map(x => x[1]).filter(x => x != null);
+      if (new Set(numbers).size !== numbers.length) conflicts.add("Numéros de scène répétés");
+      for (const s of scenes) {
+        add(byScene, String(s.id), row);
+        if (!urls.length) continue;
+        const name = s.files?.[0]?.basename || "";
+        const parsed = sceneNumberOf(name);
+        if (parsed) row.titles.add(parsed.title);
+        const year = name.match(/(?:^|[. (\[])(19\d{2}|20[012]\d)(?=[.) \]]|$)/);
+        if (year) row.years.add(year[1]);
+      }
+      const core = t => norm(t.replace(/,?\s+the$/i, "").replace(/^the\s+/i, ""));
+      if (row.titles.size && ![...row.titles].some(t => core(t) === core(g.name)))
+        issues.push("Titre des fichiers différent");
+      if (g.date && [...row.years].some(y => Math.abs(Number(y) - Number(g.date.slice(0,4))) >= 3))
+        issues.push("Écart de date ≥ 3 ans");
+      const studios = new Set(scenes.map(s => s.studio?.name).filter(Boolean));
+      if (urls.length && studios.size === 1 && g.studio && norm([...studios][0]) !== norm(g.studio.name))
+        issues.push("Studio des scènes · " + [...studios][0]);
+      const sameLength = new Set();
+      for (const s of scenes) {
+        const sec = s.files?.[0]?.duration;
+        if (sec && urls.length && sameLength.has(sec)) conflicts.add("Durées identiques à examiner");
+        sameLength.add(sec);
+      }
+      return row;
+    });
+    for (const family of bySignature.values()) if (family.length > 1) {
+      family.sort((a,b) => Number(!!b.g.studio) - Number(!!a.g.studio) || Number(a.g.id) - Number(b.g.id));
+      for (const row of family) row.twins = family.map(x => String(x.g.id));
+    }
+    for (const [map, label] of [[byLink,"Lien commun, contenu différent"],[byScene,"Scène dans plusieurs groupes"]]) {
+      for (const list of map.values()) if (list.length > 1) for (const row of list) {
+        const other = list.filter(x => x.signature !== row.signature);
+        if (other.length) row.conflicts.add(label + " · " + other.map(x => "#" + x.g.id).join(", "));
+      }
+    }
+    return rows.sort((a,b) => b.twins.length - a.twins.length || b.conflicts.size - a.conflicts.size || b.issues.length - a.issues.length || +a.g.id - +b.g.id);
+  }
+
+  function auditButton(act, id, label, extra = "") {
+    return '<button type="button" class="mv-btn mv-sm" data-act="audit-' + act + '" data-id="' + esc(id) + '" ' +
+      extra + (auditUI.busy ? " disabled" : "") + ">" + esc(label) + "</button>";
+  }
+  function auditDetails(row) {
+    const g = row.g, c = groupCand(g), order = new Map(row.slots);
+    const others = row.twins.filter(x => x !== String(g.id));
+    const links = (g.urls || []).filter(u => /^https?:\/\//i.test(u)).map(u =>
+      '<a class="mv-link" rel="noopener noreferrer" target="_blank" href="' + esc(u) + '">' + esc(u) + '</a>');
+    return '<div class="mv-cbody" style="overflow-wrap:anywhere">' +
+      (links.length ? links.join("<br>") : "Aucun lien de catalogue") +
+      '<div class="mv-line">' + auditButton("edit",g.id,"Corriger la fiche") + auditButton("lookup",g.id,"Métadonnées et ordre") + '</div>' +
+      (others.length ? '<p>Conserver #' + esc(g.id) + ' et ses métadonnées. Seuls les doublons sans donnée supplémentaire peuvent être retirés.</p><div class="mv-line">' +
+        others.map(x => auditButton("merge",x,"Comparer et fusionner #" + x + " → #" + g.id, 'data-keep="' + esc(g.id) + '"')).join("") + '</div>' : "") +
+      (c.scenes.length && c.scenes.length <= 100 ? reviewPanel(c, {}, c.scenes, order) : "") +
+      '<div style="max-height:270px;overflow:auto">' + c.scenes.map(x =>
+        '<div class="mv-line"><a class="mv-link" href="/scenes/' + esc(x.id) + '" target="_blank" rel="noopener">#' + esc(x.id) + '</a> · ' +
+        esc(x.scene.files?.[0]?.basename || x.scene.title) + '</div>').join("") + '</div></div>';
+  }
+  function renderAudit() {
+    const rows = auditRows(S.groups || []), a = auditUI;
+    const families = rows.filter(r => r.twins[0] === String(r.g.id));
+    const surplus = families.reduce((n,r) => n + r.twins.length - 1, 0);
+    const filters = [["all","Tous",()=>true],["dups","Doublons",r=>r.twins.length],["wrong","Identifications à revoir",r=>r.issues.length],
+      ["gaps","Données manquantes",r=>r.missing.length],["conflict","Conflits",r=>r.conflicts.size]];
+    const tabs = filters.map(([k,label,fn]) => auditButton("filter", k, label + " · " + rows.filter(fn).length,
+      'aria-pressed="' + (a.filter === k) + '" ' + (a.filter === k ? 'style="background:#17665c;color:white"' : ""))).join("");
+    const head = '<div class="mv-card"><div class="mv-ch"><b>Audit &amp; Repair</b><span class="mv-grow"></span>' +
+      auditButton("reload","","Actualiser") + auditButton("history","","Historique des corrections") +
+      '</div><div class="mv-cbody"><b>' + families.length + ' séries de doublons · ' + surplus + ' groupes potentiellement superflus</b>' +
+      '<p>Indices locaux à vérifier. Les filtres se recoupent. Une différence de titre, de studio ou d’année peut correspondre à une réédition.</p>' +
+      '<div class="mv-line">' + tabs + '</div><input class="mv-input" data-a="audit-query" placeholder="Titre, studio ou numéro de groupe" aria-label="Rechercher un groupe" value="' + esc(a.query) + '">' +
+      (a.error ? '<div class="mv-err">' + esc(a.error) + '</div>' : "") + '</div></div>';
+    if (a.events) return head + '<div class="mv-card"><div class="mv-cbody">' + auditButton("close","","Retour à l’audit") +
+      (a.events.length ? a.events.map(e => '<div class="mv-line">' + esc(new Date(+e.key/1000).toLocaleString()) +
+        ' · #' + esc(e.id) + ' ' + esc(e.name) + (e.keep ? ' → #' + esc(e.keep) : ' · Correction') +
+        (["done","restoring"].includes(e.state) ? auditButton("undo",e.key,e.state === "done" ? "Annuler" : "Reprendre la restauration") :
+          e.state === "undone" ? ' · Annulé' + (e.restored ? ' · #' + esc(e.restored) : '') : ' · État à contrôler') + '</div>').join("") :
+        '<p>Aucune correction dans cet onglet.</p>') + '</div></div>';
+    const list = rows.filter(filters.find(x => x[0] === a.filter)[2]);
+    return head + (list.map(r => {
+      const g = r.g, id = String(g.id), open = a.selected === id;
+      const notes = [r.twins.length ? "Doublons · #" + r.twins.join(", #") : "", ...r.conflicts, ...r.issues].filter(Boolean);
+      return '<div class="mv-card" data-audit-row="' + esc([id,g.name,g.studio?.name].join(" ").toLowerCase()) + '"><div class="mv-ch">' +
+        '<b>#' + esc(id) + ' · ' + esc(g.name) + '</b><span class="mv-grow"></span>' + auditButton("open",id,open ? "Fermer" : "Examiner") +
+        '</div><div class="mv-cbody">' + esc([g.studio?.name,g.date,r.slots.length + " scène(s)"].filter(Boolean).join(" · ")) +
+        (notes.length ? '<div class="mv-note mv-warnt">' + notes.map(esc).join(" · ") + '</div>' : "") +
+        (r.titles.size ? '<div>Fichiers · ' + esc([...r.titles].slice(0,3).join(", ")) + '</div>' : "") +
+        (r.missing.length ? '<div class="mv-muted">Manque · ' + esc(r.missing.join(", ")) + '</div>' : "") +
+        '</div>' + (open ? auditDetails(r) : "") + '</div>';
+    }).join("") || '<div class="mv-note">Aucun groupe pour ce filtre.</div>');
+  }
+
+  function auditEdit(g) {
+    return new Promise(resolve => {
+      const dlg = document.createElement("dialog");
+      dlg.style.cssText = "background:#172331;color:#edf4fa;border:1px solid #618295;border-radius:12px;padding:24px;width:min(560px,92vw)";
+      const fields = [["name","Titre",g.name],["date","Date (AAAA-MM-JJ)",g.date],["studio_id","Identifiant du studio existant",g.studio?.id],["urls","Liens (un par ligne)",(g.urls || []).join("\n")]];
+      dlg.innerHTML = '<form method="dialog"><h4>Corriger le groupe #' + esc(g.id) + '</h4>' + fields.map(([k,l,v]) =>
+        '<label style="display:block;margin:10px 0">' + l + '<textarea style="display:block;width:100%;padding:6px" name="' + k + '" rows="' + (k === "urls" ? 4 : 1) + '">' + esc(v || "") + '</textarea></label>').join("") +
+        '<button class="btn btn-secondary" value="cancel">Fermer</button> <button class="btn btn-primary" value="ok">Voir les changements</button></form>';
+      dlg.onclose = () => {
+        const patch = {};
+        for (const [key,,value] of fields) {
+          const s = dlg.querySelector('[name="' + key + '"]').value.trim();
+          if (s !== String(value || "")) patch[key] = key === "urls" ? s.split("\n").map(v=>v.trim()).filter(Boolean) : s || null;
+        }
+        dlg.remove();
+        resolve(dlg.returnValue === "ok" ? patch : null);
+      };
+      document.body.appendChild(dlg); dlg.showModal();
+    });
+  }
+  function filterAudit() {
+    const input = pageEl.querySelector('[data-a="audit-query"]');
+    if (!input) return;
+    input.oninput = () => {
+      auditUI.query = input.value;
+      for (const el of pageEl.querySelectorAll("[data-audit-row]"))
+        el.style.display = el.dataset.auditRow.includes(input.value.trim().toLowerCase()) ? "" : "none";
+    };
+    input.oninput();
+  }
+  async function auditAction(d) {
+    const a = auditUI, act = d.act.slice(6), id = d.id;
+    if (a.busy) return;
+    a.error = "";
+    if (act === "filter" || act === "close") { a.filter = id || "all"; a.events = null; a.selected = ""; render(); return; }
+    if (act === "open") { a.selected = a.selected === id ? "" : id; render(); return; }
+    if (act === "lookup") { setTab("movies"); S.gfilter="all"; S.gopen=id; render(); openFocus(id); return; }
+    if (S.busy || runActive()) { a.error="Attends la fin du traitement en cours."; render(); return; }
+    a.busy = true;
+    try {
+      if (act === "history") { a.events = (await auditOp({action:"history"})).events; return; }
+      if (act === "undo") {
+        if (!window.confirm("Annuler cette correction ? Une fusion annulée recrée le groupe avec un nouvel identifiant.")) return;
+        const r = await auditOp({action:"undo",key:id});
+        S.msg = r.restored ? "Groupe restauré · #" + r.restored : "Correction annulée.";
+      } else if (act === "edit" || act === "merge") {
+        const cmd = {action:act,id,keep:d.keep};
+        if (act === "edit") {
+          cmd.patch = await auditEdit(groupById(id));
+          if (!cmd.patch) return;
+        }
+        const preview = await auditOp(cmd);
+        const text = act === "merge" ? "Conserver #" + d.keep + " et supprimer la fiche redondante #" + id +
+          ". Les " + preview.count + " scènes restent sur le groupe conservé. Annuler recréera un autre identifiant." :
+          Object.entries(preview.patch).map(([k,v])=> k + " · " + JSON.stringify(preview.before[k]) + " → " + JSON.stringify(v)).join("\n");
+        if (!window.confirm(preview.name + " (#" + id + ")\n\n" + text + "\n\nConfirmer cette opération ?")) return;
+        const saved = await auditOp({...cmd,token:preview.token});
+        if (!saved?.ok) throw Error("Réponse à vérifier dans Stash.");
+        S.msg="Modification enregistrée dans l’historique Audit & Repair.";
+      } else if (act !== "reload") return;
+      a.selected = ""; a.events = null; reviews.clear();
+      await reloadGroups();
+    } catch (e) { a.error = e.message || String(e); }
+    finally { a.busy = false; render(); }
+  }
+
   function renderHistory() {
     const L = S.log.slice().reverse();
     if (!L.length) return emptyHtml("Nothing yet.", "Every change shows up here and can be undone.");
@@ -3590,13 +3779,16 @@
     if (d.fopen) { const [k, u] = d.fopen.split("|under"); openFolder(k, u !== undefined); return; }
     if (d.sheetoff) { const X = S.sheet; if (X && X.off) { if (X.off.has(d.sheetoff)) X.off.delete(d.sheetoff); else X.off.add(d.sheetoff); render(); } return; }
     if (d.gsel) { if (S.gsel.has(d.gsel)) S.gsel.delete(d.gsel); else S.gsel.add(d.gsel); render(); return; }
+    if (d.act?.startsWith("audit-")) { auditAction(d); return; }
     if (d.act === "cast-review" || d.act === "cast-undo") {
-      const c = candOf(d.key), r = S.look.get(d.key);
+      const g = d.key.startsWith("g:") && groupById(d.key.slice(2));
+      const c = g ? groupCand(g) : candOf(d.key), r = g ? {} : S.look.get(d.key);
       if (c && r) castAction(c, reviews.get(reviewKey(c, r)), d.scene, d.act === "cast-undo");
       return;
     }
     if (d.act === "edition-review") {
-      const c = candOf(d.key), r = S.look.get(d.key);
+      const g = d.key.startsWith("g:") && groupById(d.key.slice(2));
+      const c = g ? groupCand(g) : candOf(d.key), r = g ? {} : S.look.get(d.key);
       if (!c || !r) return;
       const key = reviewKey(c, r);
       if (reviews.get(key)?.busy) return;

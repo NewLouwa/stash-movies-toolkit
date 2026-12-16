@@ -34,7 +34,7 @@ PLUGIN_ID = "Movies"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "1.14.0"
+PLUGIN_VERSION = "1.15.0"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -1742,6 +1742,285 @@ def parked_note(n):
     return "%d tag%s left out (parked in Tags Toolkit)" % (n, "" if n == 1 else "s")
 
 
+# Audit & Repair: strict, independent from cached lookup results.
+def audit_group(st, gid):
+    if not re.fullmatch(r"[1-9]\d*", str(gid)):
+        raise ValueError("ID de groupe invalide")
+    g = st.q("""query($id:ID!){findGroup(id:$id){id name aliases date duration rating100
+        studio{id name} director synopsis urls tags{id} updated_at custom_fields
+        containing_groups{group{id}} sub_groups{group{id}} front_image_path back_image_path
+        scenes{id groups{group{id} scene_index}}}}""", {"id": str(gid)})["findGroup"]
+    if not g:
+        raise ValueError("Groupe absent. Actualiser l’audit.")
+    members = {}
+    for s in g.pop("scenes"):
+        members[str(s["id"])] = next(x["scene_index"] for x in s["groups"] if str(x["group"]["id"]) == str(gid))
+    g["members"] = members
+    return g
+
+
+def audit_digest(value):
+    import hashlib
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+def audit_cover(st, g, side):
+    import base64
+    path = g.get(side + "_image_path")
+    if not has_cover(path):
+        return None
+    # Never forward a Stash credential to a catalogue URL.
+    url = st.url.rsplit("/graphql", 1)[0] + "/group/" + str(g["id"]) + "/" + side + "image"
+    req = urllib.request.Request(url, headers={k: v for k, v in st.headers.items() if k.lower() in ("apikey", "cookie")})
+    with urllib.request.urlopen(req, context=st.ctx, timeout=15) as response:
+        data = response.read(16777217)
+        if not data or len(data) > 16777216 or not response.headers.get("Content-Type", "").startswith("image/"):
+            raise ValueError("Sauvegarde de jaquette impossible.")
+        mime = response.headers.get_content_type()
+    return "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+
+
+def audit_merge_check(st, source, keep):
+    if source["id"] == keep["id"] or not source["members"] or source["members"] != keep["members"]:
+        raise ValueError("Scènes ou numérotation différentes.")
+    if not source["urls"] or sorted(source["urls"]) != sorted(keep["urls"]) or source["name"] != keep["name"]:
+        raise ValueError("Titre ou liens différents. Fusion refusée.")
+    if any(source.get(k) for k in ("custom_fields", "sub_groups", "containing_groups")):
+        raise ValueError("Champs personnalisés ou hiérarchie à préserver.")
+    for key in ("aliases", "date", "duration", "rating100", "director", "synopsis", "studio"):
+        if source.get(key) not in (None, "") and source[key] != keep.get(key):
+            raise ValueError("Valeur à préserver : " + key + ". Inverser le choix ou examiner les fiches.")
+    if not {t["id"] for t in source["tags"]} <= {t["id"] for t in keep["tags"]}:
+        raise ValueError("Tags absents de la fiche conservée.")
+    covers = {}
+    for side in ("front", "back"):
+        value = audit_cover(st, source, side)
+        if value:
+            if value != audit_cover(st, keep, side):
+                raise ValueError("Jaquettes différentes. Fusion refusée.")
+            covers[side + "_image"] = value
+    return covers
+
+
+def audit_fields(g):
+    return dict(name=g["name"], date=g["date"], urls=g["urls"], studio_id=(g["studio"] or {}).get("id"))
+
+
+def audit_plan(st, cmd):
+    import datetime
+    old = audit_group(st, cmd["id"])
+    if cmd["action"] == "merge":
+        keep = audit_group(st, cmd["keep"])
+        covers = audit_merge_check(st, old, keep)
+        return {"old": old, "keep": keep, "images": covers, "action": "merge"}
+    if cmd["action"] != "edit":
+        raise ValueError("Action inconnue")
+    before = audit_fields(old)
+    after = {**before, **cmd["patch"]}
+    if set(after) != set(before) or not after["name"].strip():
+        raise ValueError("Champs invalides")
+    if after["date"] and before["date"] != after["date"]:
+        datetime.date.fromisoformat(after["date"])
+    if after["studio_id"] and after["studio_id"] != before["studio_id"]:
+        if not st.q("query($id:ID!){findStudio(id:$id){id}}", {"id": after["studio_id"]})["findStudio"]:
+            raise ValueError("Studio introuvable")
+    if not isinstance(after["urls"], list) or any(not re.match(r"^https?://[^\s]+$", u) for u in after["urls"] if u not in before["urls"]):
+        raise ValueError("URL invalide")
+    patch = {k: v for k, v in after.items() if before[k] != v}
+    if not patch:
+        raise ValueError("Aucune modification")
+    return {"old": old, "action": "edit", "patch": patch}
+
+
+def audit_store(path, item):
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path), delete=False, encoding="utf-8") as f:
+        json.dump(item, f, ensure_ascii=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def audit_list(folder):
+    events = []
+    if not os.path.isdir(folder):
+        return []
+    for name in sorted(os.listdir(folder), reverse=True):
+        if not re.fullmatch(r"\d+\.json", name):
+            continue
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            rec = json.load(f)
+        events.append({"key": name[:-5], "id": rec["old"]["id"], "name": rec["old"]["name"],
+                       "keep": (rec.get("keep") or {}).get("id"), "state": rec["state"],
+                       "action": rec["action"], "restored": rec.get("restored")})
+    return events
+
+
+def audit_undo(st, folder, key):
+    if not re.fullmatch(r"\d+", key):
+        raise ValueError("Historique invalide")
+    path = os.path.join(folder, key + ".json")
+    with open(path, encoding="utf-8") as f:
+        item = json.load(f)
+    if item["state"] not in ("done", "restoring"):
+        raise ValueError("Annulation indisponible")
+    old = item["old"]
+    if item["action"] == "edit":
+        if audit_digest(audit_group(st, old["id"])) != item["after"]:
+            raise ValueError("Fiche modifiée depuis la correction. Annulation bloquée.")
+        patch = {k: audit_fields(old)[k] for k in item["patch"]}
+        st.q("mutation($i:GroupUpdateInput!){groupUpdate(input:$i){id}}", {"i": dict(patch, id=old["id"])})
+    else:
+        keep = audit_group(st, item["keep"]["id"])
+        if keep["members"] != old["members"]:
+            raise ValueError("La composition du groupe conservé a changé.")
+        if not item.get("restored"):
+            data = {k: old[k] for k in ("aliases", "duration", "rating100", "director", "synopsis") if old.get(k) is not None}
+            data.update(audit_fields(old))
+            data.update(item["images"])
+            data["tag_ids"] = [t["id"] for t in old["tags"]]
+            item["state"] = "creating"
+            audit_store(path, item)
+            new = st.q("mutation($i:GroupCreateInput!){groupCreate(input:$i){id}}", {"i": data})["groupCreate"]
+            item.update(restored=new["id"], state="restoring")
+            audit_store(path, item)
+        gid = item["restored"]
+        for sid, n in old["members"].items():
+            scene = st.scenes([sid])[sid]
+            if any(x["group"]["id"] == gid for x in scene["groups"]):
+                continue
+            st.q("mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}",
+                 {"i": {"id": sid, "groups": with_group(scene["groups"], gid, n)}})
+        if audit_group(st, gid)["members"] != old["members"]:
+            raise ValueError("Restauration incomplète. Vérifier la fiche restaurée.")
+    item["state"] = "undone"
+    audit_store(path, item)
+    return {"ok": True, "restored": item.get("restored")}
+
+
+def audit_operation(st, cmd):
+    folder = os.path.join(st.plugin_dir, ".audit-repair")
+    if cmd["action"] == "history":
+        return {"events": audit_list(folder)}
+    with MovieLock(st):
+        if cmd["action"] == "undo":
+            return audit_undo(st, folder, cmd["key"])
+        plan = audit_plan(st, cmd)
+        digest = audit_digest(plan)
+        old = plan["old"]
+        if not cmd.get("token"):
+            return {"token": digest, "name": old["name"], "before": audit_fields(old),
+                    "patch": plan.get("patch"), "count": len(old["members"])}
+        if digest != cmd["token"]:
+            raise ValueError("Les données ont changé depuis l’aperçu. Recommencer.")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        key = str(int(time.time() * 1000000))
+        path = os.path.join(folder, key + ".json")
+        plan["state"] = "pending"
+        audit_store(path, plan)
+        if plan["action"] == "merge":
+            if not st.q("mutation($i:GroupDestroyInput!){groupDestroy(input:$i)}", {"i": {"id": old["id"]}})["groupDestroy"]:
+                raise ValueError("Fusion non confirmée par Stash.")
+        else:
+            st.q("mutation($i:GroupUpdateInput!){groupUpdate(input:$i){id}}", {"i": dict(plan["patch"], id=old["id"])})
+            plan["after"] = audit_digest(audit_group(st, old["id"]))
+        plan["state"] = "done"
+        audit_store(path, plan)
+        return {"ok": True, "key": key}
+
+
+def movie_keys(urls):
+    return {link["key"] for url in urls or [] for link in [movie_key_of(url)] if link}
+
+
+def shared_movie(rows, groups):
+    """A collection is not a film. Require movie evidence on the shared group."""
+    if not rows:
+        return None
+    ids = set.intersection(*[{str(g["group"]["id"]) for g in x.get("groups") or []} for x in rows])
+    return next((g for g in groups if str(g["id"]) in ids and movie_keys(g.get("urls"))), None)
+
+
+class MovieLock:
+    """Serialize the foreground and task processes on this installation."""
+    def __init__(self, st):
+        self.path = os.path.join(st.plugin_dir, ".movie-write.lock")
+
+    def __enter__(self):
+        self.f = open(self.path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            self.f.close()
+            raise
+
+    def __exit__(self, *exc):
+        self.f.close()
+
+
+def movie_guard(st, job, look):
+    """Read fresh memberships and resolved keys before any studio/group write.
+    Never silently redirect a stale job to another group."""
+    cand = job["cand"]
+    ids = [str(x["id"]) for x in cand["scenes"]]
+    if not ids:
+        return "Aucune scène à rattacher."
+    fresh = st.scenes(ids)
+    if set(fresh) != set(ids):
+        return "Liste de scènes modifiée. Relire la bibliothèque."
+    groups = st.q("{findGroups(filter:{per_page:-1}){groups{id name urls}}}")["findGroups"]["groups"]
+    links = links_of(cand, cand.get("pick") or look.get("pick"))
+    d = merge_details(cand.get("title"), links, look.get("scraped"), look.get("movie"))
+    keys = movie_keys(d["urls"])
+    names = {norm(n) for n in (cand.get("title"), d.get("name")) if norm(n)}
+    linked = [g for g in groups if movie_keys(g["urls"]) & keys]
+    named = [g for g in groups if norm(g["name"]) in names]
+    target = str(job.get("group_id") or "")
+    shared = shared_movie(list(fresh.values()), groups)
+    if shared:
+        return "Scènes déjà regroupées (#%s). Vérifier dans Audit & Repair." % shared["id"]
+    if not target:
+        existing = linked or named
+        if existing:
+            return "Film existant (#%s). Relire puis vérifier dans Audit & Repair." % existing[0]["id"]
+        # A partial overlap with a movie is not permission to make another.
+        if any(shared_movie([row], groups) for row in fresh.values()):
+            return "Certaines scènes appartiennent déjà à un film. Vérifier les groupes."
+    else:
+        g = next((x for x in groups if str(x["id"]) == target), None)
+        if not g or any(str(x["id"]) != target for x in linked + named):
+            return "Correspondance ambiguë ou périmée. Vérifier dans Audit & Repair."
+        if keys and movie_keys(g["urls"]) and not (keys & movie_keys(g["urls"])):
+            return "Liens de films différents. Vérifier les éditions."
+        if not keys and norm(g["name"]) not in names:
+            return "Le titre a changé. Relire la bibliothèque."
+        for row in fresh.values():
+            if not any(str(x["group"]["id"]) == target for x in row.get("groups") or []) and shared_movie([row], groups):
+                return "Une scène à ajouter est déjà liée à un autre film."
+    return None
+
+
+def guarded_apply(st, job, opts, batch_id):
+    # A fill has an explicit group and cannot create one. Legacy plans may lack renumber.
+    if job.get("group_id") and (job.get("renumber") is False or not job["cand"]["scenes"]):
+        with MovieLock(st):
+            return apply_movie(st, job, opts, batch_id)
+    look = job.get("look") or lookup(st, job["cand"])
+    if look.get("choices") and not (look.get("movie") or look.get("scraped") or look.get("pick") or job["cand"].get("pick")):
+        return {"status": "skipped", "why": "needs your pick"}
+    with MovieLock(st):
+        why = movie_guard(st, job, look)
+        if why:
+            return {"status": "skipped", "why": why}
+        return apply_movie(st, dict(job, look=look), opts, batch_id)
+
+
 def apply_movie(st, job, opts, batch_id):
     """Make (or fill in) one movie and put its scenes in it. Every change is
     logged in the batch before it is made."""
@@ -2138,6 +2417,9 @@ def build_candidates(scenes, groups):
         best = sorted(counts.items(), key=lambda kv: -kv[1])
         c["title"] = best[0][0] if best else _title_from_scenes(c["scenes"])
         c["group"] = next((g_by_key[l["key"]] for l in c["links"] if g_by_key.get(l["key"])), None) or g_by_name.get(norm(c["title"]))
+        common = shared_movie([x["scene"] for x in c["scenes"]], groups)
+        if common:
+            c["group"] = common
         for x in c["scenes"]:
             x["inGroup"] = bool(c["group"]) and any(str(((sg or {}).get("group") or {}).get("id")) == str(c["group"]["id"])
                                                    for sg in x["scene"].get("groups") or [])
@@ -2265,7 +2547,7 @@ def run_plan(st, plan):
         say("p", "%.4f" % (float(i) / max(1, len(jobs))))
         say("i", "Movie %d of %d: %s" % (i + 1, len(jobs), title))
         try:
-            r = apply_movie(st, job, opts, batch_id)
+            r = guarded_apply(st, job, opts, batch_id)
         except Exception as e:
             r = {"status": "failed", "why": str(e)}
         key = {"done": "done", "skipped": "skipped"}.get(r["status"], "failed")
@@ -2373,6 +2655,8 @@ def main():
             st = Stash(inp.get("server_connection"))
             r = results_since(read_results(results_path(st)), int(args.get("since") or 0), None, int(args.get("limit") or 300))
             out, err = {"movies": r["scenes"], "next": r["next"], "more": r["more"], "v": CACHE_V}, None
+        elif mode == "auditRepair":
+            out, err = audit_operation(Stash(inp.get("server_connection")), json.loads(args["command"])), None
         elif mode == "editionReview":
             st = Stash(inp.get("server_connection"))
             out, err = cast_preview(st, review_edition(st, args)), None
@@ -2381,7 +2665,7 @@ def main():
         elif mode == "apply":
             st = Stash(inp.get("server_connection"))
             st.ensure_batch(args["batch"], args.get("kind") or "find", args.get("label") or "Movies")
-            out, err = apply_movie(st, json.loads(args["job"]), json.loads(args.get("opts") or "{}"), args["batch"]), None
+            out, err = guarded_apply(st, json.loads(args["job"]), json.loads(args.get("opts") or "{}"), args["batch"]), None
         elif mode == "scan":
             out, err = scan_here(Stash(inp.get("server_connection")), str(args.get("again") or "") in ("1", "true", "True"))
         elif mode == "run":
