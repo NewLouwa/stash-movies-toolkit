@@ -13,6 +13,22 @@ In Stash, open Settings → Plugins, add this package source, then install Movie
 This package uses the original Movies plugin ID. Back up your settings and
 install only one edition. Keep other plugins on their existing sources.
 
+## Changes in 1.14.0
+
+After checking a movie, select **Valider les actrices…** on an individual
+scene. Check the names you want, then review the confirmation. No box is
+preselected. A missing profile is explicitly marked for creation. A name
+inferred from the remaining cast requires a matching local profile. Ambiguous
+matches are withheld. A new profile receives only name, gender and source ID.
+
+The action adds links without replacing the existing cast. **Annuler le
+dernier ajout** removes only the last set added to that scene from this browser
+and leaves new profiles in the library. Undo uses a local browser receipt.
+Clearing browser data removes that receipt. If the scene has changed, automatic
+undo is blocked. Creation and linking are separate Stash operations, so after
+an error check for profiles already created before retrying.
+Run `node scripts/test_cast.js` for the offline write and rollback checks.
+
 ## Changes in 1.13.0
 
 Open a movie candidate in Find and choose **Vérifier scènes et jaquettes**.

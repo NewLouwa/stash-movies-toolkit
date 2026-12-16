@@ -34,7 +34,7 @@ PLUGIN_ID = "Movies"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "1.13.0"
+PLUGIN_VERSION = "1.14.0"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -345,7 +345,7 @@ def scene_proof(st, ids):
     if not ids or len(ids) > 100 or any(not re.fullmatch(r"\d+", i) for i in ids):
         raise ValueError("Select 1–100 scenes")
     rows = st.q("""query($ids:[ID!]!) {findScenes(ids:$ids, filter:{per_page:-1}){
-      scenes{id files{duration fingerprints{type value}}}}}""", {"ids": ids})["findScenes"]["scenes"]
+      scenes{id updated_at performers{id name} files{id duration fingerprints{type value}}}}}""", {"ids": ids})["findScenes"]["scenes"]
     result = {i: [] for i in ids}
     failed = []
     boxes = st.q("{configuration {general {stashBoxes {endpoint}}}}")["configuration"]["general"]["stashBoxes"]
@@ -359,7 +359,7 @@ def scene_proof(st, ids):
             try:
                 groups = st.q("""query($ids:[ID!]!, $idx:Int!){
                   scrapeMultiScenes(source:{stash_box_index:$idx},input:{scene_ids:$ids}){
-                    remote_site_id performers{name} fingerprints{algorithm hash duration}
+                    remote_site_id performers{name gender stored_id remote_site_id} fingerprints{algorithm hash duration}
                   }}""", {"ids": batch, "idx": index})["scrapeMultiScenes"]
                 for group in groups or []:
                     for hit in group or []:
@@ -368,7 +368,9 @@ def scene_proof(st, ids):
                                 continue
                             kind = same_print(row["files"][0], hit)
                             names = [p["name"] for p in hit.get("performers") or [] if p and p.get("name")]
-                            item = {"source": label, "kind": kind, "names": names, "id": hit.get("remote_site_id")}
+                            item = {"source": label, "kind": kind, "names": names, "id": hit.get("remote_site_id"),
+                                    "credits": [p for p in hit.get("performers") or [] if p and p.get("name")],
+                                    "endpoint": box["endpoint"]}
                             if kind and names and item not in result[row["id"]]:
                                 result[row["id"]].append(item)
             except Exception:
@@ -379,7 +381,9 @@ def scene_proof(st, ids):
         if any(sum(h["source"] == x["source"] for h in hits) > 1 for x in hits):
             conflicts.append(ident)
             result[ident] = []
-    return {"rows": result, "failed": failed, "conflicts": conflicts}
+    return {"rows": result, "failed": failed, "conflicts": conflicts,
+            "local": {x["id"]: {"updated_at": x.get("updated_at"), "performers": x.get("performers") or [],
+                                "files": [f.get("id") for f in x["files"]]} for x in rows}}
 
 
 def cover_info(url):
@@ -418,6 +422,54 @@ def alternate_art(st, record):
         if matches:
             return tpdb_movie(matches[0]) if len(matches) == 1 else None
     return None
+
+
+def cast_preview(st, report):
+    """Only show a creation option for a credited, uniquely identified performer."""
+    profiles = {}
+    for sid, hits in report["rows"].items():
+        if sid in report["conflicts"]:
+            continue
+        candidates = {}
+        for source in ("StashDB", "ThePornDB"):
+            for hit in hits:
+                if hit["source"] != source:
+                    continue
+                for p in hit.get("credits", []):
+                    if p.get("gender") not in ("FEMALE", "TRANSGENDER_FEMALE"):
+                        continue
+                    key = norm(re.sub(r"\s+\d{3,}$", "", p["name"]))
+                    if key and key not in candidates:
+                        candidates[key] = dict(p, source=source, endpoint=hit["endpoint"])
+        hint = report.get("hypothesis") or {}
+        if sid == hint.get("scene") and not hits:
+            candidates[norm(hint["name"])] = {"name": hint["name"], "source": "Déduction", "hint": True}
+        for p in candidates.values():
+            name = p["name"]
+            if name not in profiles:
+                d = st.q("""query($q:String!){findPerformers(filter:{q:$q,per_page:50}){
+                    count performers{id name alias_list gender stash_ids{endpoint stash_id}}}}""", {"q": name})
+                profiles[name] = d["findPerformers"]
+            result = profiles[name]
+            exact = [x for x in result["performers"] if any(lc(s) == lc(name) for s in [x["name"]] + (x.get("alias_list") or []))]
+            stored = p.get("stored_id")
+            if stored:
+                exact = [x for x in exact if x["id"] == stored]
+            if len(exact) == 1:
+                x = exact[0]
+                if x.get("gender") not in ("FEMALE", "TRANSGENDER_FEMALE", None):
+                    continue
+                if any(z["endpoint"] == p.get("endpoint") and z["stash_id"] != p.get("remote_site_id")
+                       for z in x.get("stash_ids") or []):
+                    continue
+                if p.get("hint") and not x.get("gender"):
+                    continue
+                p["local"] = x["id"]
+                p["name"] = x["name"]
+            elif (stored or result["count"] or p.get("hint") or not p.get("remote_site_id")):
+                continue
+            report.setdefault("options", {}).setdefault(sid, []).append(p)
+    return report
 
 
 def review_edition(st, args):
@@ -2322,7 +2374,8 @@ def main():
             r = results_since(read_results(results_path(st)), int(args.get("since") or 0), None, int(args.get("limit") or 300))
             out, err = {"movies": r["scenes"], "next": r["next"], "more": r["more"], "v": CACHE_V}, None
         elif mode == "editionReview":
-            out, err = review_edition(Stash(inp.get("server_connection")), args), None
+            st = Stash(inp.get("server_connection"))
+            out, err = cast_preview(st, review_edition(st, args)), None
         elif mode == "lookup":
             out, err = lookup(Stash(inp.get("server_connection")), json.loads(args["cand"])), None
         elif mode == "apply":

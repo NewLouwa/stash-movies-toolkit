@@ -25,7 +25,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "1.13.0";
+  const PLUGIN_VERSION = "1.14.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -3036,6 +3036,120 @@
       ${open ? candDetail(c, r) : ""}</div>`;
   }
 
+  // Review only. Nothing writes until the user confirms one scene.
+  const castBusy = new Set();
+  const castReceipt = id => "Movies.cast.v1." + id;
+  function lastCast(id) {
+    try { return JSON.parse(localStorage.getItem(castReceipt(id)) || "null"); }
+    catch (_) { return null; }
+  }
+  function castButtons(c, v, id) {
+    const local = v.local?.[id];
+    if (!local) return "";
+    const action = (act, label) => '<button type="button" class="mv-link" data-act="' + act +
+      '" data-key="' + esc(c.key) + '" data-scene="' + esc(id) + '">' + label + '</button>';
+    const available = (v.options?.[id] || []).some(p => !local.performers.some(x => x.id === p.local));
+    return '<br>' + (available ? action("cast-review", "Valider les actrices…") : "") +
+      (lastCast(id) ? " " + action("cast-undo", "Annuler le dernier ajout") : "");
+  }
+  function castSnapshot(s) {
+    return JSON.stringify([s.updated_at, s.files.map(f => String(f.id || f)).sort(), s.performers.map(p => p.id).sort()]);
+  }
+  async function castRead(id) {
+    const d = await gql("query($id:ID!){findScene(id:$id){id updated_at files{id} performers{id name}}}", {id});
+    if (!d.findScene) throw Error("Scène introuvable.");
+    return d.findScene;
+  }
+  async function castWrite(id, before, ids, mode) {
+    const current = await castRead(id);
+    if (castSnapshot(current) !== castSnapshot(before)) throw Error("Scène modifiée. Relance la vérification.");
+    const expected = new Set(current.performers.map(p => p.id));
+    for (const pid of ids) {
+      if (mode === "ADD") {
+        if (expected.has(pid)) throw Error("Actrice déjà associée.");
+        expected.add(pid);
+      } else if (mode !== "REMOVE" || !expected.delete(pid)) throw Error("Association absente.");
+    }
+    const d = await gql("mutation($i:BulkSceneUpdateInput!){bulkSceneUpdate(input:$i){id}}",
+      {i:{ids:[id], performer_ids:{ids,mode}}});
+    const after = await castRead(id);
+    if (d.bulkSceneUpdate?.[0]?.id !== id || after.performers.length !== expected.size ||
+        after.performers.some(p => !expected.has(p.id))) throw Error("Mise à jour à vérifier dans Stash.");
+    return after;
+  }
+  async function resolveCast(p) {
+    if (p.local) {
+      const r = await gql("query($id:ID!){findPerformer(id:$id){id name}}", {id:p.local});
+      if (r.findPerformer?.name !== p.name) throw Error("Fiche modifiée. Relance la vérification.");
+      return p.local;
+    }
+    if (p.hint || !p.remote_site_id || !p.endpoint || !["FEMALE","TRANSGENDER_FEMALE"].includes(p.gender))
+      throw Error("Création non vérifiée.");
+    const d = await gql("query($q:String!){findPerformers(filter:{q:$q,per_page:1}){count}}", {q:p.name});
+    if (d.findPerformers.count) throw Error("Fiche existante possible. Relance la vérification.");
+    const r = await gql("mutation($i:PerformerCreateInput!){performerCreate(input:$i){id}}",
+      {i:{name:p.name,gender:p.gender,stash_ids:[{endpoint:p.endpoint,stash_id:p.remote_site_id}]}});
+    return r.performerCreate.id;
+  }
+  function chooseCast(id, local, options) {
+    return new Promise(resolve => {
+      const dlg = document.createElement("dialog");
+      dlg.style.cssText = "background:#172331;color:#edf4fa;border:1px solid #618295;border-radius:12px;padding:24px;width:min(460px,92vw);max-height:88vh;overflow:auto";
+      dlg.innerHTML = '<form method="dialog"><h4>Scène ' + esc(id) + ' · Actrices</h4><p>Déjà associés · ' +
+        esc(local.performers.map(p => p.name).join(", ") || "aucun") + '</p>' +
+        options.map((p,i) => '<label style="display:block;padding:9px 0"><input type="checkbox" value="' + i + '"> ' +
+          esc(p.name) + ' · ' + (p.local ? "fiche " + esc(p.local) : "CRÉER LA FICHE") +
+          '<br><small>' + (p.hint ? "Déduction uniquement. Vérifie son identité avant de cocher." : esc(p.source) + " · empreinte exacte") +
+          '</small></label>').join("") +
+        '<p style="font-size:13px">Seules les cases cochées seront ajoutées. Annuler un ajout retire les liens, sans supprimer les fiches créées.</p>' +
+        '<button type="submit" class="btn btn-secondary" value="cancel">Fermer</button> ' +
+        '<button type="submit" class="btn btn-primary" value="ok" disabled>Continuer</button></form>';
+      dlg.onchange = () => { dlg.querySelector('[value="ok"]').disabled = !dlg.querySelector("input:checked"); };
+      dlg.onclose = () => {
+        const picked = [...dlg.querySelectorAll("input:checked")].map(x => options[Number(x.value)]);
+        dlg.remove();
+        resolve(dlg.returnValue === "ok" ? picked : []);
+      };
+      document.body.appendChild(dlg);
+      dlg.showModal();
+    });
+  }
+  async function castAction(c, v, id, undo) {
+    if (castBusy.has(id) || !v?.local?.[id] || !c.scenes.some(x => String(x.id) === id)) return;
+    castBusy.add(id);
+    try {
+      const before = await castRead(id);
+      const old = lastCast(id);
+      const key = castReceipt(id);
+      if (undo) {
+        if (!old || old.after !== castSnapshot(before)) throw Error("La scène a changé. Annulation bloquée pour préserver tes modifications.");
+        if (!window.confirm("Scène " + id + " · Retirer uniquement les associations de " + old.names.join(", ") + " ?")) return;
+        v.local[id] = await castWrite(id, before, old.ids, "REMOVE");
+        localStorage.removeItem(key);
+      } else {
+        if (castSnapshot(before) !== castSnapshot(v.local[id])) throw Error("Relance la vérification avant de continuer.");
+        const options = (v.options?.[id] || []).filter(p => !before.performers.some(x => x.id === p.local));
+        const picked = await chooseCast(id, before, options);
+        if (!picked.length) return;
+        const names = picked.map(p => p.name);
+        const summary = picked.map(p => p.name + (p.hint ? " (déduction)" : "") + (!p.local ? " (créer la fiche)" : "")).join(", ");
+        if (!window.confirm("Scène " + id + " · Ajouter " + summary + " ? Les associations existantes seront conservées.")) return;
+        localStorage.setItem(key + ".test", "1");
+        localStorage.removeItem(key + ".test");
+        if (castSnapshot(await castRead(id)) !== castSnapshot(before)) throw Error("Scène modifiée. Relance la vérification.");
+        const ids = [];
+        for (const p of picked) ids.push(await resolveCast(p));
+        const after = await castWrite(id, before, ids, "ADD");
+        localStorage.setItem(key, JSON.stringify({ids,names,after:castSnapshot(after)}));
+        v.local[id] = after;
+      }
+      const row = c.scenes.find(x => String(x.id) === id);
+      row.scene.performers = v.local[id].performers;
+      S.msg = "Scène " + id + (undo ? " · Ajout annulé." : " · Distribution mise à jour.");
+    } catch (e) {
+      window.alert((e.message || "Échec de la validation.") + " Vérifie la scène et les éventuelles nouvelles fiches avant de réessayer.");
+    } finally { castBusy.delete(id); render(); }
+  }
   const reviews = new Map();
   function editionLink(c, r) {
     if (r.pick?.none) return "";
@@ -3071,10 +3185,10 @@
       if (v.conflicts?.includes(String(x.id))) return "<span>Fichier " + esc(String(x.id)) + "</span><span>Plusieurs scènes pour la même empreinte · vérifier le montage</span>";
       const detail = hits.map(h => esc(h.names.join(", ")) + " (" + esc(h.source) + ", " + esc(h.kind) + ")").join("<br>");
       return "<span>Scène " + esc(String(order.get(x.id) || x.n || x.id)) + "</span><span>" +
-        (detail || (hint ? esc(v.hypothesis.name) + " · par déduction, à confirmer" : "Aucune empreinte exacte")) + "</span>";
+        (detail || (hint ? esc(v.hypothesis.name) + " · par déduction, à confirmer" : "Aucune empreinte exacte")) + castButtons(c, v, String(x.id)) + "</span>";
     }).join("");
     return button + '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? " · Indisponible " + esc(v.failed.join(", ")) : "") +
-      '</div><div class="mv-facts">' + lines + '</div><div class="mv-note">Lecture seule · empreinte exacte et durée à 2 s près. Aucune attribution automatique.</div>';
+      '</div><div class="mv-facts">' + lines + '</div><div class="mv-note">Aucun ajout automatique. L’annulation du dernier ajout est disponible dans ce navigateur.</div>';
   }
   function candDetail(c, r) {
     if (!r || r.state === "busy") return `<div class="mv-cbody mv-muted">Looking it up…</div>`;
@@ -3476,6 +3590,11 @@
     if (d.fopen) { const [k, u] = d.fopen.split("|under"); openFolder(k, u !== undefined); return; }
     if (d.sheetoff) { const X = S.sheet; if (X && X.off) { if (X.off.has(d.sheetoff)) X.off.delete(d.sheetoff); else X.off.add(d.sheetoff); render(); } return; }
     if (d.gsel) { if (S.gsel.has(d.gsel)) S.gsel.delete(d.gsel); else S.gsel.add(d.gsel); render(); return; }
+    if (d.act === "cast-review" || d.act === "cast-undo") {
+      const c = candOf(d.key), r = S.look.get(d.key);
+      if (c && r) castAction(c, reviews.get(reviewKey(c, r)), d.scene, d.act === "cast-undo");
+      return;
+    }
     if (d.act === "edition-review") {
       const c = candOf(d.key), r = S.look.get(d.key);
       if (!c || !r) return;
