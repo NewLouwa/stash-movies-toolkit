@@ -34,7 +34,7 @@ PLUGIN_ID = "Movies"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "1.12.0"
+PLUGIN_VERSION = "1.13.0"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -322,9 +322,152 @@ def adm_details(link):
     for key, value in re.findall(r'<dt\b[^>]*>(.*?)</dt>\s*<dd\b[^>]*>(.*?)</dd>', page, re.S):
         info.setdefault(clean_markup(key), clean_markup(value))
     image = meta.get("image", "")
-    return {"name": title, "studio": {"name": info.get("Studio", "")},
+    return {"name": title, "studio": {"name": info.get("Studio", "")}, "dvd_release": info.get("Released", ""),
             "urls": [link["url"]], "synopsis": html.unescape(meta.get("description", "")),
             "front_image": image if re.fullmatch(re.escape(ADM) + r"/images/[\w/-]+\.jpg", image) else ""}
+
+
+def same_print(file, hit):
+    """Match the actual file, never the film's sequence or the order of API hits."""
+    for remote in hit.get("fingerprints") or []:
+        kind = str(remote.get("algorithm") or "").lower()
+        value = str(remote.get("hash") or "").lower()
+        if kind not in ("phash", "oshash") or not re.fullmatch("[0-9a-f]{16}", value) or int(value, 16) == 0:
+            continue
+        if not file.get("duration") or abs(float(file["duration"]) - float(remote.get("duration") or 0)) > 2:
+            continue
+        if any(f["type"].lower() == kind and str(f["value"]).lower() == value for f in file.get("fingerprints") or []):
+            return kind
+    return None
+
+
+def scene_proof(st, ids):
+    if not ids or len(ids) > 100 or any(not re.fullmatch(r"\d+", i) for i in ids):
+        raise ValueError("Select 1–100 scenes")
+    rows = st.q("""query($ids:[ID!]!) {findScenes(ids:$ids, filter:{per_page:-1}){
+      scenes{id files{duration fingerprints{type value}}}}}""", {"ids": ids})["findScenes"]["scenes"]
+    result = {i: [] for i in ids}
+    failed = []
+    boxes = st.q("{configuration {general {stashBoxes {endpoint}}}}")["configuration"]["general"]["stashBoxes"]
+    labels = {"stashdb.org": "StashDB", "theporndb.net": "ThePornDB", "api.theporndb.net": "ThePornDB"}
+    for index, box in enumerate(boxes or []):
+        label = labels.get(urllib.parse.urlsplit(box["endpoint"]).hostname)
+        if not label:
+            continue
+        for start in range(0, len(ids), 20):
+            batch = ids[start:start + 20]
+            try:
+                groups = st.q("""query($ids:[ID!]!, $idx:Int!){
+                  scrapeMultiScenes(source:{stash_box_index:$idx},input:{scene_ids:$ids}){
+                    remote_site_id performers{name} fingerprints{algorithm hash duration}
+                  }}""", {"ids": batch, "idx": index})["scrapeMultiScenes"]
+                for group in groups or []:
+                    for hit in group or []:
+                        for row in rows:
+                            if row["id"] not in batch or len(row["files"]) != 1:
+                                continue
+                            kind = same_print(row["files"][0], hit)
+                            names = [p["name"] for p in hit.get("performers") or [] if p and p.get("name")]
+                            item = {"source": label, "kind": kind, "names": names, "id": hit.get("remote_site_id")}
+                            if kind and names and item not in result[row["id"]]:
+                                result[row["id"]].append(item)
+            except Exception:
+                failed.append(label)
+                break
+    conflicts = []
+    for ident, hits in result.items():
+        if any(sum(h["source"] == x["source"] for h in hits) > 1 for x in hits):
+            conflicts.append(ident)
+            result[ident] = []
+    return {"rows": result, "failed": failed, "conflicts": conflicts}
+
+
+def cover_info(url):
+    """Read the dimensions from a bounded JPEG header on a known catalogue CDN."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or parsed.hostname not in ("www.adultdvdmarketplace.com", "cdn.theporndb.net", "imgs1cdn.adultempire.com", "images.excaliburfilms.com"):
+        return None
+    with net_open(urllib.request.Request(url), 10, retry=False) as response:
+        data = response.read(131072)
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    while pos + 9 <= len(data) and data[pos] == 255:
+        size = int.from_bytes(data[pos+2:pos+4], "big")
+        if size < 2:
+            break
+        if data[pos+1] in (192, 193, 194) and size >= 7:
+            return [int.from_bytes(data[pos+7:pos+9], "big"), int.from_bytes(data[pos+5:pos+7], "big")]
+        pos += 2 + size
+    return None
+
+
+def alternate_art(st, record):
+    """Only suggest art from an unambiguous same-studio, same-year edition."""
+    studio = record["studio"]["name"]
+    title = DISC_SUFFIX.sub("", record["name"])
+    year = re.search(r"\b(?:19|20)\d{2}\b", record.get("dvd_release", ""))
+    if not studio or not year or not st.setup().get("key"):
+        return None
+    for query in (studio + " " + title, title):
+        hits = st.tpdb("/movies?q=" + urllib.parse.quote(query, safe="") + "&per_page=15") or []
+        matches = [h for h in hits if norm((h.get("site") or {}).get("name")) == norm(studio)
+                   and title_norm(h.get("title")) == title_norm(title)
+                   and (h.get("date") or "").startswith(year[0])
+                   and re.fullmatch(r"[a-z0-9_-]+", h.get("slug") or "")]
+        if matches:
+            return tpdb_movie(matches[0]) if len(matches) == 1 else None
+    return None
+
+
+def review_edition(st, args):
+    report = scene_proof(st, list(dict.fromkeys(json.loads(args["ids"]))))
+    report["covers"] = {}
+    report["art"] = []
+    link = movie_key_of(args.get("url"))
+    if not link or link["src"] not in ("adm", "tpdb"):
+        return report
+    try:
+        if link["src"] == "adm":
+            record = adm_details(link)
+            front, back = record.get("front_image"), record.get("back_image")
+            cast = (record.get("synopsis") or "").partition("Starring:")[2]
+            cast = [x.strip() for x in cast.rstrip(".").split(",") if x.strip()]
+            report["cast"] = cast
+            missing = [i for i, hits in report["rows"].items() if not hits]
+            known = {norm(re.sub(r"\s+\d{3,}$", "", n)) for hits in report["rows"].values() for h in hits for n in h["names"]}
+            left = [n for n in cast if norm(n) not in known]
+            if (len(missing) == len(left) == 1 and len(report["rows"]) >= 3
+                    and not report["failed"] and not report["conflicts"] and known <= {norm(n) for n in cast}):
+                report["hypothesis"] = {"scene": missing[0], "name": left[0]}
+            try:
+                alt = alternate_art(st, record)
+            except Exception:
+                alt = None
+                report["failed"].append("ThePornDB covers")
+        else:
+            movie = tpdb_get_movie(st, link["key"][5:]) or {}
+            front, back = movie.get("front"), movie.get("back")
+        for side, url in (("front", front), ("back", back)):
+            if url:
+                try:
+                    report["covers"][side] = cover_info(url) or []
+                    if report["covers"][side]:
+                        report["art"].append({"side": side, "url": url, "size": report["covers"][side], "source": SRC_NAME[link["src"]]})
+                except Exception:
+                    report["covers"][side] = []
+        if link["src"] == "adm" and alt:
+            for side in ("front", "back"):
+                if alt.get(side):
+                    try:
+                        size = cover_info(alt[side])
+                        if size:
+                            report["art"].append({"side": side, "url": alt[side], "size": size, "source": "ThePornDB"})
+                    except Exception:
+                        continue
+    except Exception:
+        report["failed"].append(SRC_NAME[link["src"]])
+    return report
 
 
 def volume_queries(title):
@@ -1432,6 +1575,26 @@ def name_search(st, cand, title, notes):
     choices = sorted({x["key"]: x for x in reversed(choices)}.values(), key=lambda x: -x["score"])
     if choices and choices[0]["score"] >= SURE:
         choices = [x for x in choices if x["score"] >= SURE - SURE_GAP]
+    # Some first editions have no printed number. Require two independent cast clues.
+    if not choices and title_norm(title)["vol"] == 1 and "adm" in sites:
+        base = volume_queries(title)[-1]
+        clues = set(norm(p) for p in ctx["performers"])
+        for row in cand.get("scenes") or []:
+            for file in row.get("files") or []:
+                for names in re.findall(r"\(with ([^()]+)\)", file.get("basename") or "", re.I):
+                    clues.update(norm(p) for p in names.split(","))
+        if title_norm(base)["vol"] is None and len(clues) >= 2:
+            for item in search_site(st, "adm", base, ctx, notes):
+                if title_norm(item["title"]) != title_norm(base):
+                    continue
+                try:
+                    details = st.scrape_group(item["url"])
+                    cast = details["synopsis"].partition("Starring:")[2].rstrip(".").split(",")
+                    if len({norm(p) for p in cast} & clues) >= 2:
+                        choices.append(dict(item, score=0.85))
+                        notes.append("Unnumbered first edition: check the cast before selecting.")
+                except Exception:
+                    continue
     if title_norm(title)["vol"] is not None and len(choices) > 1:
         use = None
     return use, choices, sites
@@ -2158,6 +2321,8 @@ def main():
             st = Stash(inp.get("server_connection"))
             r = results_since(read_results(results_path(st)), int(args.get("since") or 0), None, int(args.get("limit") or 300))
             out, err = {"movies": r["scenes"], "next": r["next"], "more": r["more"], "v": CACHE_V}, None
+        elif mode == "editionReview":
+            out, err = review_edition(Stash(inp.get("server_connection")), args), None
         elif mode == "lookup":
             out, err = lookup(Stash(inp.get("server_connection")), json.loads(args["cand"])), None
         elif mode == "apply":

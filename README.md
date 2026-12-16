@@ -13,6 +13,22 @@ In Stash, open Settings → Plugins, add this package source, then install Movie
 This package uses the original Movies plugin ID. Back up your settings and
 install only one edition. Keep other plugins on their existing sources.
 
+## Changes in 1.13.0
+
+Open a movie candidate in Find and choose **Vérifier scènes et jaquettes**.
+This optional read-only check uses the configured StashDB and ThePornDB
+endpoints via Stash. It sends file fingerprints for the selected scenes.
+Results are displayed per file only for exact fingerprints with a matching
+fingerprint duration (within two seconds). Multiple conflicting hits from one
+provider are withheld. A single residual name from the DVD cast can appear
+as an unconfirmed suggestion. No cast, group or artwork is written by the check.
+
+Select an Adult DVD Marketplace or ThePornDB edition to check cover dimensions.
+For Marketplace records, an alternate cover requires a unique match on
+normalized title, studio and release year. Links are offered for review.
+Unnumbered first volumes require at least two matching cast names and a manual
+choice. Use **Look again** to refresh a previously cached search.
+
 ## Changes in 1.12.0
 
 - Separate known studios from titles and require matching volume numbers.

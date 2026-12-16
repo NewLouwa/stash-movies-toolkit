@@ -10,6 +10,38 @@ URL = M["ADM"] + "/dvd_view_12345.html"
 
 
 class CatalogTests(unittest.TestCase):
+    def test_exact_print_requires_duration(self):
+        f = {"duration": 120.5, "fingerprints": [{"type": "phash", "value": "abc0012345678901"}]}
+        remote = {"duration": 121, "algorithm": "PHASH", "hash": "abc0012345678901"}
+        def proof(**values):
+            return M["same_print"](f, {"fingerprints": [dict(remote, **values)]})
+        self.assertEqual(proof(), "phash")
+        self.assertIsNone(proof(duration=131))
+        self.assertIsNone(proof(hash="abc0012345678902"))
+        self.assertIsNone(proof(algorithm="OSHASH"))
+
+    def test_conflicting_titles_are_withheld(self):
+        class Fake:
+            def q(self, query, variables=None):
+                if "findScenes" in query:
+                    return {"findScenes": {"scenes": [{"id": "7", "files": [{"duration": 300,
+                        "fingerprints": [{"type": "phash", "value": "abc0012345678901"}]}]}]}}
+                if "stashBoxes" in query:
+                    return {"configuration": {"general": {"stashBoxes": [{"endpoint": "https://stashdb.org/graphql"}]}}}
+                hit = {"performers": [{"name": "Example"}], "fingerprints": [
+                    {"algorithm": "PHASH", "hash": "abc0012345678901", "duration": 300}]}
+                return {"scrapeMultiScenes": [[dict(hit, remote_site_id="x"), dict(hit, remote_site_id="y")]]}
+        r = M["scene_proof"](Fake(), ["7"])
+        self.assertEqual(r["conflicts"], ["7"])
+        self.assertEqual(r["rows"]["7"], [])
+
+    def test_cover_dimensions(self):
+        import io
+        jpeg = bytes.fromhex("ffd8 ffe0 0004 1234 ffc0 000b 08 011a 00c8 01 011100 ffd9")
+        with patch.dict(M["cover_info"].__globals__, net_open=lambda *a, **k: io.BytesIO(jpeg)):
+            self.assertEqual(M["cover_info"](M["ADM"] + "/images/medium/123.jpg"), [200, 282])
+            self.assertIsNone(M["cover_info"]("https://example.org/123.jpg"))
+
     def test_disc_count_is_not_volume(self):
         for suffix in ["5", "05", "#05", "Vol. 5", "V", "5 (2 disc)"]:
             self.assertEqual(M["title_score"](TITLE, "Example Movie " + suffix), 1)

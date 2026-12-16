@@ -25,7 +25,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "1.12.0";
+  const PLUGIN_VERSION = "1.13.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -3036,6 +3036,46 @@
       ${open ? candDetail(c, r) : ""}</div>`;
   }
 
+  const reviews = new Map();
+  function editionLink(c, r) {
+    if (r.pick?.none) return "";
+    const link = (r.pick && r.pick.url) || (c.links || []).find((l) => ["adm","tpdb"].includes(l.src))?.url;
+    if (link) return link;
+    const good = (r.choices || []).filter((x) => ["adm","tpdb"].includes(x.src) && x.score >= 0.9);
+    return good.length === 1 ? good[0].url : "";
+  }
+  function reviewKey(c, r) {
+    return JSON.stringify([c.key, editionLink(c, r), c.scenes.map(x => String(x.id))]);
+  }
+  function reviewPanel(c, r, rows, order) {
+    const url = editionLink(c, r);
+    const v = reviews.get(reviewKey(c, r));
+    const button = '<button class="mv-btn mv-sm" data-act="edition-review" data-key="' + esc(c.key) + '"' +
+      (v?.busy ? " disabled" : "") + '>' + (v?.busy ? "Vérification…" : "Vérifier scènes et jaquettes") + '</button>';
+    if (!v || v.busy) return button;
+    if (v.error) return button + '<div class="mv-note">' + esc(v.error) + '</div>';
+    const side = (name) => {
+      const dims = v.covers[name];
+      return !dims ? "non fourni" : dims.length ? dims.join(" × ") + " px" : "lien non vérifié";
+    };
+    const source = movieKeyOf(url);
+    const info = source && ["adm","tpdb"].includes(source.src)
+      ? esc(SRC_NAME[source.src]) + ' · ' + esc(source.key) + ' · Recto ' + side("front") + ' · Verso ' + side("back")
+      : "Choisis une édition DVD Marketplace ou ThePornDB pour vérifier les jaquettes.";
+    const art = (v.art || []).filter(a => /^https:\/\//.test(a.url)).map(a =>
+      '<a class="mv-link" target="_blank" rel="noopener noreferrer" href="' + esc(a.url) + '">' +
+      esc(a.source) + (a.side === "front" ? " · Recto " : " · Verso ") + esc(a.size.join(" × ")) + ' px</a>').join(" · ");
+    const lines = rows.map(x => {
+      const hits = v.rows[x.id] || [];
+      const hint = v.hypothesis?.scene === String(x.id);
+      if (v.conflicts?.includes(String(x.id))) return "<span>Fichier " + esc(String(x.id)) + "</span><span>Plusieurs scènes pour la même empreinte · vérifier le montage</span>";
+      const detail = hits.map(h => esc(h.names.join(", ")) + " (" + esc(h.source) + ", " + esc(h.kind) + ")").join("<br>");
+      return "<span>Scène " + esc(String(order.get(x.id) || x.n || x.id)) + "</span><span>" +
+        (detail || (hint ? esc(v.hypothesis.name) + " · par déduction, à confirmer" : "Aucune empreinte exacte")) + "</span>";
+    }).join("");
+    return button + '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? " · Indisponible " + esc(v.failed.join(", ")) : "") +
+      '</div><div class="mv-facts">' + lines + '</div><div class="mv-note">Lecture seule · empreinte exacte et durée à 2 s près. Aucune attribution automatique.</div>';
+  }
   function candDetail(c, r) {
     if (!r || r.state === "busy") return `<div class="mv-cbody mv-muted">Looking it up…</div>`;
     if (r.state === "err") return `<div class="mv-cbody mv-err">${esc(r.err)} <button class="mv-link" data-relook="${esc(c.key)}">try again</button></div>`;
@@ -3048,6 +3088,7 @@
     const total = r.movie && r.movie.scenes.length;
     return `<div class="mv-cbody">
       ${nameBlock(c, r)}
+      ${reviewPanel(c, r, rows, order)}
       <div class="mv-facts">${fact("Date", d.date)}${fact("Studio", d.studio_name + (d.studio_name && !d.studio_id ? " (not in your Stash)" : ""))}
         ${fact("Director", d.director)}${fact("Length", d.duration ? fmtLong(d.duration) : "")}${fact("Synopsis", d.synopsis.length > 260 ? `${d.synopsis.slice(0, 260)}…` : d.synopsis)}
         ${d.tag_ids.length || d.parked_tags.length ? `<span>Tags</span><span>${d.tag_ids.length ? plural(d.tag_ids.length, "tag") : ""}${d.parked_tags.length
@@ -3435,6 +3476,19 @@
     if (d.fopen) { const [k, u] = d.fopen.split("|under"); openFolder(k, u !== undefined); return; }
     if (d.sheetoff) { const X = S.sheet; if (X && X.off) { if (X.off.has(d.sheetoff)) X.off.delete(d.sheetoff); else X.off.add(d.sheetoff); render(); } return; }
     if (d.gsel) { if (S.gsel.has(d.gsel)) S.gsel.delete(d.gsel); else S.gsel.add(d.gsel); render(); return; }
+    if (d.act === "edition-review") {
+      const c = candOf(d.key), r = S.look.get(d.key);
+      if (!c || !r) return;
+      const key = reviewKey(c, r);
+      if (reviews.get(key)?.busy) return;
+      reviews.set(key, { busy: true });
+      render();
+      serverOp("editionReview", { ids: JSON.stringify(c.scenes.map(x => String(x.id))), url: editionLink(c, r) })
+        .then(v => reviews.set(key, v && v.rows ? v : { error: "Réponse indisponible." }))
+        .catch(e => reviews.set(key, { error: e.message || "Échec de la vérification." }))
+        .finally(render);
+      return;
+    }
     if (d.relook) {
       const c = candOf(d.relook);
       if (c) { S.look.delete(c.key); S.order.delete(c.key); S.look.set(c.key, { state: "busy" }); render();
