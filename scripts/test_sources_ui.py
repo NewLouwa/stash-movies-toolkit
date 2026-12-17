@@ -36,6 +36,9 @@ with sync_playwright() as pw:
         const {variables,query}=JSON.parse(o.body);
         const args=variables.a;
         const ok=data=>({ok:true,json:async()=>({data})});
+        if(args?.mode==="manualDone"){
+          return ok({runPluginOperation:{marked:args.done==="yes"?[JSON.parse(args.ids).sort().join(",")]:[]}});
+        }
         if(args?.mode==="editionReview"){
           return ok({runPluginOperation:{rows:{"1":[{names:["Alex"],source:"StashDB",proof:["oshash","phash"]}]},
            metadata:{"1":{links:[],ids:[],title:"Test A",date:"2026-01-03",studio:"Studio Test",strong:true,details:"Test details"}},
@@ -53,7 +56,11 @@ with sync_playwright() as pw:
       render();
     }""")
     page.on("pageerror", lambda e: print(str(e)))
-    page.click("[data-open]")
+    page.click("[data-mark=yes]")
+    page.wait_for_selector("[data-open]",state="detached")
+    page.click("[data-filter=manual]")
+    assert not page.locator("[data-act=make]").count()
+    page.click("[data-mark=no]")
     page.click("[data-open]")
     page.wait_for_selector("[data-act=scene-meta]")
     assert "90 %" in page.locator(".mv-probable").inner_text()

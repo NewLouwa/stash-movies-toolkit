@@ -504,7 +504,11 @@
     return String(t).replace(/\.[a-z0-9]{2,4}$/i, "").replace(/[._]+/g, " ").trim();
   }
   // What a movie still needs: none = nothing to do here.
+  let markedDone=new Set(), savingDone=false, doneRevision=0;
+  const doneKey=c=>c.scenes.map(x=>String(x.id)).sort().join(",");
+  const isMarked=c=>markedDone.has(doneKey(c));
   function candidateState(c) {
+    if(isMarked(c))return "done";
     const todo = c.scenes.filter((x) => !x.inGroup).length;
     if (!todo) return "done";
     if (c.group) return "add";
@@ -1852,6 +1856,24 @@
   // last one is in (a movie's scenes come from several finders, so a pile
   // counted before that would be wrong). `again`: "Read again", the finder
   // reads too; otherwise what they found earlier on this page is used.
+  async function loadDone(){
+    const rev=doneRevision;
+    const r=await serverOp("manualDone",{});
+    if(rev===doneRevision && !savingDone && Array.isArray(r?.marked))markedDone=new Set(r.marked);
+  }
+  async function setDone(c,done){
+    if(!c || savingDone || runActive())return;
+    savingDone=true;doneRevision++;
+    try{
+      const r=await serverOp("manualDone",{ids:JSON.stringify(c.scenes.map(x=>String(x.id))),done:done?"yes":"no"});
+      if(!Array.isArray(r?.marked)||r.marked.includes(doneKey(c))!==done)throw Error();
+      markedDone=new Set(r.marked);
+      S.open.delete(c.key);S.on.delete(c.key);S.off.add(c.key);
+      if(S.tab==="find" && (!done || !S.cands.some(x=>visible(x)&&filterHit(x))))S.filter="all";
+      S.msg=done?uiText("Marked as done. Reopen from Done.","Marqué comme fait. Retrouve-le dans Faits."):uiText("Back in the review list.","Remis à traiter.");
+    }catch{S.msg=uiText("Could not save review status.","Impossible d’enregistrer le statut.");}
+    finally{savingDone=false;doneRevision++;render();}
+  }
   async function loadAllNow(again) {
     if (S.refreshing) return;
     S.err = ""; S.findErr = ""; S.refreshing = true; S.reading = "Reading your movies…"; render();
@@ -1859,7 +1881,7 @@
     const found = readFound(again, drawFinding).then(() => null, (e) => e);
     let srv = null;
     try {
-      const [setup, groups, logList, parked] = await Promise.all([readSetup(), readGroups(), readLog(), readParked()]);
+      const [setup, groups, logList, parked] = await Promise.all([readSetup(), readGroups(), readLog(), readParked(), loadDone()]);
       S.parked = parked; S.setup = setup; S.groups = groups; S.log = logList;
       if (setup.defaults) S.defaults = { ...S.defaults, ...setup.defaults };
       S.readAt = Date.now();
@@ -1966,7 +1988,7 @@
   // After this plugin's own writes (a run, Undo, a saved order): your movies
   // and the finder reads again (three at a time), both at once.
   async function reloadGroups() {
-    const [groups, scenes] = await Promise.all([readGroups(), readScenes(null, true)]);
+    const [groups, scenes] = await Promise.all([readGroups(), readScenes(null, true),loadDone()]);
     S.groups = groups; S.scenes = scenes; S.findErr = "";
     S.cands = buildCandidates(S.scenes, S.groups);
     S.readAt = Date.now();
@@ -3295,7 +3317,7 @@
     const pct = s === "byname" && r && r.pick ? ` ${Math.round(r.pick.score * 100)}%` : "";
     return `<span class="mv-st" style="--c:var(--${txCol(col)})">${label}${pct}</span>`;
   }
-  const FILTERS = () => [["all", uiText("All", "Tous")], ["ready", uiText("Ready", "Prêt")], ["pick", uiText("Needs a pick", "À départager")], ["notfound", uiText("Not found", "Introuvable")], ["todo", uiText("Not scanned", "Non analysé")],
+  const FILTERS = () => [["all", uiText("To review", "À traiter")], ["ready", uiText("Ready", "Prêt")], ["pick", uiText("Needs a pick", "À départager")], ["notfound", uiText("Not found", "Introuvable")], ["todo", uiText("Not scanned", "Non analysé")],
     ["add", uiText("Adds to a movie", "Ajout à un film")], ["full", uiText("Whole movies", "Films complets")]];
   function hitFor(c, f) {
     if (f === "all") return true;
@@ -3541,19 +3563,20 @@
   function renderFind() {
     if (!S.cands) return `<div data-a="finding">${findingHtml()}</div>`;
     const vis = S.cands.filter(visible);
-    if (!vis.length) return emptyHtml(uiText("Every movie your scenes point at is made.", "Tous les films détectés sont créés."), uiText("New ones show up here as you add scenes.", "Les nouveautés apparaîtront à l’ajout de scènes."));
+    const finished=S.cands.filter(isMarked);
+    const doneView=S.filter==="manual";
     const counts = Object.fromEntries(FILTERS().map(([k]) => [k, vis.filter((c) => hitFor(c, k)).length]));
-    const list = vis.filter(filterHit);
+    const list = doneView?finished:vis.filter(filterHit);
     const n = list.filter(ticked).length;
-    return `<div data-a="flow">${flowHtml()}</div>
-      <div class="mv-sh mv-listh" role="heading" aria-level="2">${uiText("All movies in your scenes", "Tous les films détectés")}</div>
-      <div class="mv-intro">${uiText("From movie links and file names like “Movie - Scene 3”. Open one to see what it would get, pick the right match, or change the scene numbers.", "Recherche par liens et noms de fichiers comme « Film - Scene 3 ». Ouvre une fiche pour vérifier les données, choisir la correspondance ou modifier les numéros.")}</div>
-      <div class="mv-tbar" data-a="list">${FILTERS().map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
+    return `<div data-a="flow">${!doneView && vis.length?flowHtml():""}</div>
+      <div class="mv-sh mv-listh" role="heading" aria-level="2">${doneView?uiText("Marked as done","Marqués comme faits"):uiText("To review","À traiter")}</div>
+      <div class="mv-intro">${doneView?uiText("No library changes. Reopen an item to review it again.","Aucune modification de la bibliothèque. Remets un film à traiter pour le réexaminer."):uiText("From movie links and file names like “Movie - Scene 3”. Open one to see what it would get, pick the right match, or change the scene numbers.", "Recherche par liens et noms de fichiers comme « Film - Scene 3 ». Ouvre une fiche pour vérifier les données, choisir la correspondance ou modifier les numéros.")}</div>
+      <div class="mv-tbar" data-a="list"><button class="mv-chip${doneView?" on":""}" data-filter="manual">✓ ${uiText("Done","Faits")} ${finished.length}</button>${FILTERS().map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
         <span class="mv-grow"></span>
-        <button class="mv-link" data-act="tickall">${uiText("tick all", "tout cocher")}</button><button class="mv-link" data-act="ticknone">none</button></div>
+        <button class="mv-link" ${doneView?"hidden":""} data-act="tickall">${uiText("tick all", "tout cocher")}</button><button class="mv-link" ${doneView?"hidden":""} data-act="ticknone">${uiText("none","aucun")}</button></div>
       ${list.length ? list.slice(0, S.shown).map(candCard).join("") : emptyHtml(uiText("Nothing here.", "Aucun résultat."), uiText("Another filter shows the rest.", "Essaie un autre filtre."))}
       ${list.length > S.shown ? `<button class="mv-btn mv-more" data-act="more">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, list.length - S.shown))} more</button>` : ""}
-      ${list.length ? `<div class="mv-apply" role="navigation" aria-label="${uiText("Ticked movies", "Films cochés")}"><span class="mv-muted">${plural(n, "movie")} ticked</span>${statHtml(S.stat)}
+      ${!doneView && list.length ? `<div class="mv-apply" role="navigation" aria-label="${uiText("Ticked movies", "Films cochés")}"><span class="mv-muted">${plural(n, "movie")} ticked</span>${statHtml(S.stat)}
         <button class="mv-btn" data-act="make" ${S.busy || runActive() || !n ? "disabled" : ""}>${ic("check")} ${uiText("Make", "Créer")} ${fmtN(n)} ${uiText("ticked…", "cochés…")}</button></div>` : ""}`;
   }
   // Feedback for what was done on Find (a pick) has its own place in the
@@ -3585,6 +3608,9 @@
   const tog = (k, on, label, disabled) => `<button class="mv-tog${on ? " on" : ""}" data-tog="${k}" ${disabled ? "disabled" : ""}><i></i>${label}</button>`;
 
   function candCard(c) {
+    const marked=isMarked(c);
+    const toggle=`<button class="mv-btn mv-sm" data-act="manual-done" data-key="${esc(c.key)}" data-mark="${marked?"no":"yes"}" ${runActive()||savingDone?"disabled":""}>${marked?uiText("Reopen","Remettre à traiter"):uiText("Mark as done","Marquer comme fait")}</button>`;
+    if(marked)return `<div class="mv-card mv-line"><b>✓ ${esc(c.title)}</b><span class="mv-muted">${c.scenes.length} ${uiText("scene(s)","scène(s)")}</span><span class="mv-grow"></span>${toggle}</div>`;
     const st = candidateState(c), open = S.open.has(c.key), r = S.look.get(c.key);
     const on = ticked(c);
     const full = c.scenes.find((x) => durOf(x.scene) >= FULL_SEC);
@@ -3602,6 +3628,7 @@
         <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(name)}</b>${badge(c)}
           ${st === "add" ? `<span class="mv-pill mv-acc">${uiText("adds to your", "ajoute à")} ${esc(c.group.name)}</span>` : ""}</div>
           <div class="mv-csub">${sub}</div></div>
+        ${st==="done"?"":toggle}
         <span class="mv-more2">${r && r.state === "busy" ? uiText("Searching…", "Recherche en cours…") : open ? uiText("Close", "Fermer") : statusOf(c) === "pick" ? uiText("Choose", "Choisir") : uiText("Review", "Examiner")}</span>
         <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? uiText("Hide", "Masquer") : statusOf(c) === "pick" ? uiText("Choose a match for", "Choisir une correspondance pour") : uiText("Review", "Vérifier")} ${esc(name)}">${ic("chev")}</button>
       </div>
@@ -4735,6 +4762,7 @@
     const d = t.dataset;
     if (d.cbopen) handOver(d.cbopen);
     if (d.tab) { leaveFocus(); setTab(d.tab); if(d.tab!=="full"&&!S.groups)loadAll(); else if(d.tab==="find" && !runActive() && !S.refreshing) loadAll(true); S.armed = false; S.msg = ""; render(); return; }
+    if (d.act==="manual-done"){setDone(candOf(d.key),d.mark==="yes");return;}
     if (d.filter) { S.filter = d.filter; S.shown = 40; render(); return; }
     if (d.tick) {
       const c = candOf(d.tick);

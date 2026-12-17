@@ -127,6 +127,17 @@ class AuditTests(unittest.TestCase):
         row["urls"] = []
         self.assertIsNone(M["movie_guard"](self.st,job,look))
 
+    def test_manual_review(self):
+        rows=list(self.st.rows.values())
+        args={"ids":'["12","11"]',"done":"yes"}
+        M["manual_done"](self.st,args)
+        marked=M["manual_done"](self.st)
+        self.assertEqual(marked,{"11,12"})
+        self.assertIsNone(M["server_plan"](rows,[],{},1,True,marked))
+        self.assertTrue(M["server_plan"](rows+[dict(rows[0],id="13")],[],{},1,True,marked))
+        M["manual_done"](self.st,dict(args,done="no"))
+        self.assertTrue(M["server_plan"](rows,[],{},1,True,M["manual_done"](self.st)))
+
     def test_partial_provider_failure(self):
         plan = {"id":"test","items":[{"key":"with-choice"},{"key":"without-choice"}]}
         notes = ["Adult Empire: unavailable"]

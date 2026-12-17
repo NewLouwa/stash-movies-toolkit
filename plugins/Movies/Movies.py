@@ -2639,6 +2639,8 @@ def movie_guard(st, job, look):
     ids = [str(x["id"]) for x in cand["scenes"]]
     if not ids:
         return ui_text("No scenes to link.", "Aucune scène à rattacher.")
+    if completion_key(cand["scenes"]) in manual_done(st):
+        return ui_text("Already marked done.", "Déjà marqué comme fait.")
     fresh = st.scenes(ids)
     if set(fresh) != set(ids):
         return ui_text("Scene list changed. Reload the library.", "Liste de scènes modifiée. Relire la bibliothèque.")
@@ -2859,6 +2861,37 @@ def apply_movie(st, job, opts, batch_id):
 
 # ═══ The scan (1.3.0): every movie looked up, kept for the page ═══════════════
 
+def completion_key(scenes):
+    # Stable across title corrections and ordering. New members reopen review.
+    return ",".join(sorted(str(x["id"]) for x in scenes))
+
+
+def manual_done(st, args=None):
+    path = os.path.join(st.plugin_dir, ".movies-done.json")
+    def read():
+        try:
+            with open(path, encoding="utf8") as f:
+                return set(json.load(f))
+        except FileNotFoundError:
+            return set()
+    if not args or "ids" not in args:
+        return read()
+    ids = json.loads(args["ids"])
+    if (not isinstance(ids,list) or not 1 <= len(ids) <= 5000
+            or not all(isinstance(i,str) and re.fullmatch("[0-9]{1,20}",i) for i in ids)
+            or len(set(ids)) != len(ids) or args.get("done") not in ("yes","no")):
+        raise ValueError("Invalid review state")
+    key = ",".join(sorted(ids))
+    with MovieLock(st):
+        marked = read()
+        if args["done"] == "yes":
+            marked.add(key)
+        else:
+            marked.discard(key)
+        audit_store(path, sorted(marked))
+        return marked
+
+
 def results_path(st):
     return os.path.join(st.plugin_dir, RESULTS)
 
@@ -2969,6 +3002,9 @@ def run_scan(st, plan):
                 flush(True)
                 save(stopped=True, finished=True)
                 return status
+        if completion_key(cand.get("scenes") or []) in manual_done(st):
+            status["skipped"] += 1
+            continue
         key, title = str(cand["key"]), cand.get("title") or "?"
         status["now"] = title
         status["done"] += 1
@@ -3179,7 +3215,7 @@ def scanned(c, results):
     return e if isinstance(e, dict) and e.get("v") == CACHE_V and e.get("sig") == scan_sig(c) else None
 
 
-def server_plan(scenes, groups, results, now, again=False):
+def server_plan(scenes, groups, results, now, again=False, marked=()):
     """The plan the page's scan would start: mirrored in Movies.js
     (scanList + scanPlanOf); scripts/fixtures/scanplan_movies.json keeps
     them aligned. The movies Find lists that are not scanned yet, or with
@@ -3188,7 +3224,7 @@ def server_plan(scenes, groups, results, now, again=False):
     server. run_scan still skips one scanned in the last 14 days unless
     `again`. None when there is nothing to scan."""
     cands = build_candidates(scenes, groups)
-    lst = [c for c in cands if visible(c) and (again or scanned(c, results) is None)]
+    lst = [c for c in cands if visible(c) and completion_key(c["scenes"]) not in marked and (again or scanned(c, results) is None)]
     if not lst:
         return None
     return {"id": "r%d" % now, "kind": "scan", "label": "Scan again" if again else "Movies in your scenes", "again": bool(again),
@@ -3303,7 +3339,7 @@ def scan_here(st, again=False):
             scenes[str(s["id"])] = s
     d = st.q('{ findGroups(filter: {per_page: -1, sort: "name", direction: ASC}) { groups { id name urls studio { id name } scenes { id } } } }')
     groups = [dict(g, id=str(g["id"])) for g in (d.get("findGroups") or {}).get("groups") or []]
-    plan = server_plan(list(scenes.values()), groups, read_results(results_path(st)), int(time.time() * 1000), again)
+    plan = server_plan(list(scenes.values()), groups, read_results(results_path(st)), int(time.time() * 1000), again, manual_done(st))
     if not plan:
         msg = ("Nothing to scan: every movie in your scenes is made." if again
                else "Nothing to scan: every movie in your scenes is scanned or made.")
@@ -3394,6 +3430,8 @@ def main():
             out, err = tpdb(args.get("path"), args.get("key"))
         elif mode == "aesearch":
             out, err = ae_search(args.get("q"))
+        elif mode == "manualDone":
+            out, err = {"marked":sorted(manual_done(Stash(inp.get("server_connection")),args))}, None
         elif mode == "results":
             st = Stash(inp.get("server_connection"))
             r = results_since(read_results(results_path(st)), int(args.get("since") or 0), None, int(args.get("limit") or 300))
