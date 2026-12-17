@@ -1,0 +1,35 @@
+name: Plugin checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install playwright
+      - name: Run offline checks
+        shell: pwsh
+        run: |
+          node --check plugins/Movies/Movies.js
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem scripts/test_*.js | ForEach-Object {
+            node $_.FullName
+            if ($LASTEXITCODE) { exit 1 }
+          }
+          Get-ChildItem scripts/test_*.py | ForEach-Object {
+            python $_.FullName
+            if ($LASTEXITCODE) { exit 1 }
+          }
+      - if: github.event_name != 'pull_request'
+        run: python scripts/check_release.py

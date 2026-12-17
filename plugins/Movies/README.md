@@ -1,12 +1,32 @@
 # Movies Toolkit
 
-Turns your scenes into movies. It finds the movie each scene belongs to,
-adds covers and details, and numbers the scenes. It fills in movies you
-already have, and adds chapters to full-movie files. Every change can be
-undone.
+English · [Français](fr/README.md)
 
-Open it with the **Movies Toolkit** button on the Movies page, or go to
-`/movies`. Stash's Groups are called Movies (you can turn that off).
+Open **Movies Toolkit** in the top bar or visit `/movies?tab=full`. The header lets you switch between English (default) and French. The browser saves the preference for this site. The native Stash library remains available at `/groups`.
+
+## Verified studios
+
+Movies Toolkit reuses existing studios by name, alias, domain label or unique remote ID. With **Add verified studios only** enabled, it creates a studio only after an exact, unambiguous catalog match with a remote ID. Unknown domains, conflicts and unavailable lookups stay pending. Logos are added when a trusted source provides one.
+
+## Verify and enrich scenes
+
+Opening a likely TPDB Scenes match with two to twelve files starts a check. For other matches and existing groups, use **Check scenes and covers** for up to 100 scenes.
+
+The plugin checks OSHash and pHash with a two-second duration tolerance. When both match, it can look for another TPDB release using title, studio, cast and dates when present on both records. Ambiguous releases are skipped. Alternate runtimes are shown for comparison. If every scene is verified and the combined cast matches exactly, the cast score reaches ten points without double counting.
+
+**Enrich this scene** offers missing fields and verified links. Select each field explicitly, including any thumbnail replacement. Missing studios remain suggestions. **Review actresses** has a separate confirmation and undo. Undoing cast links leaves metadata and thumbnails untouched. Local scene order stays intact.
+
+## Identify a movie across multiple files
+
+Title searches include TPDB Scenes when a key is configured. Use **Find other editions** on linked records. **Compare metadata** shows the available fields. **Create movie…** opens a confirmation. A single scene result cannot establish a movie for a lone file. **Ignore** hides a suggestion in the current view.
+
+Title contributes 35 points, studio 25, duration 20, cast 10, year 5 and scene count 5. Missing criteria contribute zero. A weak title with a contradictory studio divides the score by four. A close title without a conflicting studio can be marked likely from 75 points.
+
+The common folder may name a studio or prefix the movie title with it. Ambiguous aliases are left for review. Compare the combined local runtime against the published variants. A scene-level result supplies movie context without assigning the same scene identity to every file.
+
+## Earlier reference
+
+
 
 Its panels follow your Stash theme: with the Flexoki theme plugin they use Flexoki's
 colours, without it they take the background, cards and text of whatever theme is on
@@ -15,7 +35,7 @@ colours, without it they take the background, cards and text of whatever theme i
 
 ## Setup
 
-The page shows what is ready. You need one of these:
+The page shows which sources are available. For more details and scene times, configure one or both of these providers:
 
 - **Adult Empire**: install its scraper (Settings > Metadata Providers >
   Available Scrapers > "AdultEmpire"). Covers, details and scene times.
@@ -197,4 +217,3 @@ with, read-only: the server part (its
 version, and whether it answers), ThePornDB (whether a key is set and
 whose; the key is never shown), Adult Empire, IAFD and data18, and the
 movie scrapers your Stash has with the sites each one reads.
-

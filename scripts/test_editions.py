@@ -1,0 +1,109 @@
+"""Exercise the real group screen and pass its job to the Python merger offline."""
+import runpy
+from pathlib import Path
+from unittest.mock import Mock
+from playwright.sync_api import sync_playwright
+
+root = Path(__file__).resolve().parents[1]
+backend = runpy.run_path(str(root / "plugins/Movies/Movies.py"))
+js = (root / "plugins/Movies/Movies.js").read_text(encoding="utf8").replace(
+    "if(hasPage)setTimeout(filmNav,0);", "window.demo={S,render,jobFor,groupCand};")
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(channel="msedge", headless=True)
+    page = browser.new_page()
+    page.set_default_timeout(4000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html",
+        body='<style>*{box-sizing:border-box}body{background:#1f2b34;color:white;font:16px system-ui}</style><div id="app"></div>'))
+    page.goto("http://demo.invalid/movies?tab=full")
+    page.evaluate("""()=>{
+        window.PluginApi={register:{route:(p,f)=>window.mount=f},React:{
+            useRef:()=>({current:document.querySelector('#app')}),useEffect:f=>f(),createElement:()=>null}};
+        window.fetch=async()=>({ok:true,json:async()=>({data:{}})});
+    }""")
+    page.evaluate("localStorage.setItem('movies.ui.language','fr')")
+    page.add_script_tag(content=js)
+    page.evaluate("""()=>{
+      window.mount();
+      const {S,render,jobFor,groupCand}=demo;
+      const g={id:"12",name:"Orbite",tags:[],urls:["https://theporndb.net/movies/orbite"],scenes:[],director:"Alex"};
+      S.tab="movies"; S.groups=[g]; S.gopen=g.id; S.cands=[]; S.scenes=[];
+      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"1.24.0"};
+      S.look.set("g:12",{state:"ok",scraped:{name:"Orbite",date:"2001-02-03",studio:{name:"Alpha",stored_id:"1"}},
+        movie:{title:"Orbite",date:"2020-04-04",studio:"Beta",studio_id:"2",scenes:[],director:"Lou"}});
+      window.job=()=>jobFor(groupCand(g),"fill");
+      window.fetch=async(u,o)=>{
+        const args=JSON.parse(o.body).variables.a;
+        if(args?.mode==="checkAssociations"){
+          const cmd=JSON.parse(args.command);
+          window.proofAction=cmd.action;
+          const result={film:"Orbite",token:"test",count:1,rows:[{id:"8",slot:1,title:"Orbite",remote:"Chapitre 2",duration:1234,
+            seconds:1235,cast:["Camille"],people:["Alex"],number:2,proof:["phash","oshash"],fromSlots:[1],state:"fix",fields:["stash_ids","urls"]}]};
+          return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
+        }
+        if(args?.mode==="reconcile"){
+          const cmd=JSON.parse(args.command);
+          window.lastAction=cmd.action;
+          const result={film:"Orbite",duration:4500,token:"ok",linked:0,full:[],unplaced:[],rows:[
+            {number:1,title:"Orbite",seconds:1234,hits:[{id:"8",title:"Orbite",seconds:1234,exact:true}],occupied:[],canLink:true}]};
+          return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
+        }
+        if(args?.mode!=="lookup")return {ok:true,json:async()=>({data:{}})};
+        const cand=JSON.parse(args.cand);
+        const result=cand.links.length?{scraped:{name:"Orbite",date:"2004-01-02",synopsis:"Voyage spatial",back_image:"data:image/png;base64,AAAA",front_image:"data:image/png;base64,AAAA"}}:
+            {choices:[{title:"Orbite",date:"2004",src:"adm",url:"https://www.adultdvdmarketplace.com/dvd_view_12345.html",score:0.87}]};
+        return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
+      };
+      render();
+    }""")
+    assert not page.locator('[data-field=director],[data-field=name]').count()
+    page.click("[data-search='1'][data-edition]")
+    page.click("[data-compare='0']")
+    page.click("[data-field=date][data-source=extra]")
+    page.click("[data-field=studio_name][data-source=movie]")
+    page.click("[data-field=front_image][data-source=extra]")
+    assert page.locator("[data-field=date][aria-pressed=true]").inner_text().endswith("2004-01-02")
+    page.click("[data-field=back_image][data-source=extra]")
+    page.click("[data-field=synopsis][data-source=extra]")
+    page.click(".mv-recap summary")
+    assert "Voyage spatial" in page.inner_text(".mv-recap") and "Verso" in page.inner_text(".mv-recap")
+    job = page.evaluate("job()")
+    assert job["supplement"]["scraped"]["front_image"] == "1"
+    st = Mock()
+    st.scrape_group.return_value = {"name":"Orbite","front_image":"art","back_image":"back","date":"1999"}
+    restored = backend["restore_extra_art"](st,job)
+    d = backend["edition_details"](restored, job["look"], [])
+    assert (d["date"],d["studio_id"],d["studio_name"],d["front_image"]) == ("2004-01-02","2","Beta","art")
+    assert not d["urls"]
+    assert d["synopsis"] == "Voyage spatial" and d["back_image"] == "back"
+    changes, _ = backend["gap_fill"]({"front_image_path":"existing","synopsis":"local"}, d)
+    assert "front_image" not in changes and "synopsis" not in changes and changes["back_image"] == "back"
+    for fields in ({"tag_ids":"movie"},{"director":"extra"}):
+        try:
+            backend["edition_details"](dict(job,fields=fields), job["look"], [])
+        except ValueError:
+            continue
+        raise AssertionError(fields)
+    page.set_viewport_size({"width":375,"height":820})
+    assert page.locator(".mv-compare").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    page.click("[data-reset='1'][data-edition]")
+    assert page.evaluate("job().fields") == {}
+    page.click("[data-match='12']")
+    page.once("dialog",lambda dialog:dialog.dismiss())
+    page.click("[data-slot='1']")
+    assert page.evaluate("window.lastAction")=="preview"
+    assert page.locator(".mv-match").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    page.click("[data-proof='12'][data-mode=preview]")
+    page.locator("[data-proof='12'][data-mode=apply]").wait_for()
+    assert "pHash + OSHash" in page.inner_text(".mv-proof")
+    assert "Camille" in page.inner_text(".mv-proofpair")
+    assert page.locator(".mv-proofpair").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    page.once("dialog",lambda dialog:dialog.dismiss())
+    page.click("[data-proof='12'][data-mode=apply]")
+    assert page.evaluate("window.proofAction")=="preview"
+    page.set_viewport_size({"width":1280,"height":920})
+    assert page.locator(".mv-proofpair").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    assert not errors, errors
+    browser.close()
+    print("OK: search, comparison, protected fields, job, art, studio ID, invalid fields, mobile, reset")

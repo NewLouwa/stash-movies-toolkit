@@ -103,6 +103,30 @@ class AuditTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.op(self.merge)
 
+    def test_single_streaming_release(self):
+        self.st.groups.clear()
+        row = self.st.rows["11"]
+        row.update(groups=[], urls=["https://theporndb.net/scenes/example", "https://www.data18.com/scenes/11"])
+        job = {"cand":{"title":"Example","scenes":[{"id":"11"}]}}
+        look = {"scraped":{"name":"Example","urls":["https://www.iafd.com/title.rme/id=example"]}}
+        for seconds in (2820, 7800):
+            row["files"][0]["duration"] = seconds
+            self.assertIn("confirm movie", M["movie_guard"](self.st,job,look))
+        self.assertIsNone(M["movie_guard"](self.st,job,dict(look,movie={"url":URL})))
+        catalog = M["scene_catalog"]
+        with patch.object(self.st, "tpdb", create=True) as api:
+            api.return_value = {"movies": []}
+            self.assertEqual(catalog(self.st,row)["state"],"none")
+            api.return_value = {}
+            self.assertEqual(catalog(self.st,row)["state"],"unknown")
+            api.side_effect = [{"movies":[{"id":"7"}]}, {"title":"Example","scenes":[{"slug":"other"},{"slug":"example"}]}]
+            film = catalog(self.st,row)["films"][0]
+            self.assertEqual((film["count"],film["number"]),(2,2))
+        matched = {"scenes":[{"ids":["other"]},{"ids":["example"]}]}
+        self.assertIsNone(M["movie_guard"](self.st,job,dict(look,movie=matched)))
+        row["urls"] = []
+        self.assertIsNone(M["movie_guard"](self.st,job,look))
+
     def test_replay(self):
         found = M["build_candidates"](list(self.st.rows.values()),list(self.st.groups.values()))
         self.assertEqual([M["candidate_state"](c) for c in found], ["done"])

@@ -1,0 +1,38 @@
+# Movies Toolkit
+
+[English](../README.md) · Français
+
+Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.
+
+## Studios vérifiés
+
+Le plugin recherche les noms, alias, variantes de domaine et identifiants distants avant de créer un studio. Avec **Ajouter uniquement les studios vérifiés**, une création exige une fiche unique portant un identifiant distant. Les domaines inconnus, conflits et recherches indisponibles restent à vérifier. Les logos sont repris lorsqu’une source de confiance en propose un.
+
+## Vérifier et enrichir les scènes
+
+Ouvre une proposition probable de TPDB Scènes avec 2 à 12 fichiers pour lancer le contrôle à l’ouverture individuelle. Pour les autres résultats, les films existants et l’audit, utilise **Vérifier scènes et jaquettes** (jusqu’à 100 scènes).
+
+Le contrôle compare les empreintes exactes OSHASH et PHASH, avec une tolérance de deux secondes par empreinte. Une double correspondance permet de chercher une édition complémentaire sur TPDB. Le titre, le studio et la distribution doivent concorder, ainsi que les dates lorsqu’elles sont présentes des deux côtés. Les résultats ambigus sont écartés. La durée d’une autre édition reste indicative. Si toutes les scènes sont confirmées et leur distribution cumulée correspond exactement au film, le score affiché reçoit les 10 points de distribution, sans les compter deux fois.
+
+**Enrichir cette scène** propose les champs vides, les liens et les identifiants confirmés par double empreinte. Les cases sont décochées au départ. Le remplacement de la vignette demande une sélection explicite. Un studio absent reste une suggestion. **Valider les actrices** conserve son propre contrôle et sa propre annulation. L’annulation des associations ne restaure ni les métadonnées ni la vignette. Ces opérations ne changent jamais l’ordre des scènes.
+
+## Identifier un film à partir de plusieurs fichiers
+
+La recherche par titre interroge aussi TPDB Scènes si une clé est configurée. Sur une fiche déjà liée, utilise **Rechercher d’autres éditions**. **Comparer les métadonnées** affiche les champs disponibles. **Créer le film…** ouvre la confirmation. Une fiche de scène ne suffit jamais à elle seule pour créer un film à partir d’un fichier isolé. **Ignorer** masque la suggestion dans la vue en cours.
+
+Le score additionne le titre (35), le studio (25), la durée (20), les interprètes (10), l’année (5) et le nombre de scènes (5). Les critères absents valent zéro. Un titre peu concordant avec un studio contradictoire divise le score par quatre. Dès 75 points, un titre très proche sans contradiction de studio peut apparaître comme probable. Le score indique la concordance des informations disponibles.
+
+Le dossier commun peut contenir le nom du studio seul ou devant le titre. Les variantes normalisées sont rapprochées du catalogue de Stash si le résultat est unique. Pour une seule vidéo par scène, le total est comparé à la durée principale et aux variantes des empreintes PHASH et OSHASH. Un écart maximal de 1 % (minimum 4 secondes) rapporte 20 points, jusqu’à 3 % il rapporte 10 points. Une durée compatible ne prouve ni l’ordre ni l’identité des fichiers. Les identifiants et interprètes de la fiche de scène ne sont jamais recopiés sur chaque partie.
+
+
+Ouvre **Movies Toolkit** dans la barre supérieure ou `/movies?tab=full`. Le raccourci se configure dans **Réglages**. **Films** ouvre la bibliothèque native (`/groups`).
+
+**À traiter** réunit les fichiers longs et le suivi de Movie Splitter, qui nécessite un service séparé. **Identifier** regroupe Find et By folder. **Compléter** reprend Your movies. Dans **Audit**, confirme la correction puis vérifie les alertes restantes. La validation manuelle d'une édition reste locale au navigateur.
+
+Vérifie chaque lot avant de confirmer. Seul le dernier ajout d'étiquette vérifié est annulable dans la session. Sauvegarde Stash avant les fusions.
+
+Fork MIT de Movies Toolkit par allisless0. Voir LICENSE.
+
+
+
+[Référence historique en anglais](../README.md#setup)

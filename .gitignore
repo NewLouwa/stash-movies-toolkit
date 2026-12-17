@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.log
+*.sqlite*
+*.bak
+*.key
+*.pem
+config.yml
+results.json
+.audit-repair/
+.movie-write.lock
+dist/
+node_modules/
+test-results/
+playwright-report/

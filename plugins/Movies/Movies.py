@@ -34,7 +34,7 @@ PLUGIN_ID = "Movies"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "1.15.0"
+PLUGIN_VERSION = "1.24.0"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -47,11 +47,11 @@ FULL_SEC = 70 * 60
 # own folder, for the page to pull (Scenes Toolkit's results file)
 RESULTS = "results.json"
 LOOK_DAYS = 14            # a movie scanned since is skipped unless asked again
-CACHE_V = 4               # the page's CACHE_V: a look-up's shape
+CACHE_V = 5               # the page's CACHE_V: a look-up's shape
 STOP_EVERY = 3            # a run reads the user's Stop at most this often (seconds)
 # what encodeURIComponent leaves in a title: letters, digits, %xx and -_.!~*'()
 PATH_OK = re.compile(r"^/(movies|scenes)(/[A-Za-z0-9._~%!*'()-]+)?(\?[A-Za-z0-9._~%&=+!*'()-]*)?$")
-SRC_NAME = {"adm": "Adult DVD Marketplace", "afdb": "Adult Film Database", "stashdb": "StashDB", "ade": "Adult Empire", "data18": "data18", "iafd": "IAFD", "tpdb": "ThePornDB", "name": "file names"}
+SRC_NAME = {"tpdb_scene":"TPDB · Fiche de scène", "adm": "Adult DVD Marketplace", "afdb": "Adult Film Database", "stashdb": "StashDB", "ade": "Adult Empire", "data18": "data18", "iafd": "IAFD", "tpdb": "ThePornDB", "name": "file names"}
 SRC_ORDER = ["adm", "afdb", "ade", "data18", "iafd", "tpdb"]
 # Tags Toolkit (another plugin here) parks unused tags under its own "Unused"
 # tag and makes group and category tags whose description starts with this.
@@ -359,7 +359,7 @@ def scene_proof(st, ids):
             try:
                 groups = st.q("""query($ids:[ID!]!, $idx:Int!){
                   scrapeMultiScenes(source:{stash_box_index:$idx},input:{scene_ids:$ids}){
-                    remote_site_id performers{name gender stored_id remote_site_id} fingerprints{algorithm hash duration}
+                    title studio{name} date details remote_site_id performers{name gender stored_id remote_site_id} fingerprints{algorithm hash duration}
                   }}""", {"ids": batch, "idx": index})["scrapeMultiScenes"]
                 for group in groups or []:
                     for hit in group or []:
@@ -368,7 +368,11 @@ def scene_proof(st, ids):
                                 continue
                             kind = same_print(row["files"][0], hit)
                             names = [p["name"] for p in hit.get("performers") or [] if p and p.get("name")]
-                            item = {"source": label, "kind": kind, "names": names, "id": hit.get("remote_site_id"),
+                            proof = sorted({same_print(row["files"][0], {"fingerprints":[fp]})
+                                            for fp in hit.get("fingerprints") or []} - {None})
+                            item = {"source": label, "kind": kind, "proof":proof,
+                                    "title":hit.get("title") or "", "studio":(hit.get("studio") or {}).get("name") or "",
+                                    "date":hit.get("date") or "", "details":hit.get("details") or "", "names": names, "id": hit.get("remote_site_id"),
                                     "credits": [p for p in hit.get("performers") or [] if p and p.get("name")],
                                     "endpoint": box["endpoint"]}
                             if kind and names and item not in result[row["id"]]:
@@ -443,7 +447,7 @@ def cast_preview(st, report):
                         candidates[key] = dict(p, source=source, endpoint=hit["endpoint"])
         hint = report.get("hypothesis") or {}
         if sid == hint.get("scene") and not hits:
-            candidates[norm(hint["name"])] = {"name": hint["name"], "source": "Déduction", "hint": True}
+            candidates[norm(hint["name"])] = {"name": hint["name"], "source": ui_text("Inferred", "Déduction"), "hint": True}
         for p in candidates.values():
             name = p["name"]
             if name not in profiles:
@@ -472,8 +476,98 @@ def cast_preview(st, report):
     return report
 
 
+def cast_set(names):
+    return {norm(n) for n in names if n and norm(n)}
+
+
+def matching_release(hit, rows):
+    """Titles alone collide. Require the credited studio and complete cast too."""
+    matches = {}
+    if not hit["studio"] or not hit["title"] or not hit["names"]:
+        return None
+    for row in rows:
+        slug = row.get("slug") or ""
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", slug):
+            continue
+        if norm(row.get("title")) != norm(hit["title"]) or norm((row.get("site") or {}).get("name")) != norm(hit["studio"]):
+            continue
+        if hit["date"] and row.get("date") and hit["date"] != row["date"]:
+            continue
+        if cast_set(p.get("name") for p in row.get("performers") or [] if p) != cast_set(hit["names"]):
+            continue
+        matches[slug] = row
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def scene_metadata(st, report, url):
+    # A hit belongs to one local file. Never distribute movie credits by position.
+    report["metadata"] = {}
+    searches = {}
+    cfg = st.setup()
+    union = set()
+    for sid, hits in report["rows"].items():
+        if not hits or sid in report["conflicts"]:
+            continue
+        hit = max(hits, key=lambda x: (len(x["proof"]), x["source"] == "StashDB"))
+        if any(cast_set(x["names"]) != cast_set(hit["names"]) or
+               any(x[k] and hit[k] and norm(x[k]) != norm(hit[k]) for k in ("title", "studio", "date"))
+               for x in hits):
+            report["conflicts"].append(sid)
+            continue
+        strong = len(hit["proof"]) == 2
+        if strong:
+            union.update(cast_set(hit["names"]))
+        meta = {k: hit[k] for k in ("title","studio","date","details","source","proof")}
+        meta.update(strong=strong, links=[], ids=[])
+        report["metadata"][sid] = meta
+        for h in hits:
+            if not re.fullmatch(r"[0-9a-fA-F-]{36}", h["id"] or ""):
+                continue
+            if len(h["proof"]) == 2:
+                meta["ids"].append({"endpoint":h["endpoint"],"stash_id":h["id"]})
+            if h["source"] == "StashDB":
+                meta["links"].append("https://stashdb.org/scenes/"+h["id"])
+        try:
+            if meta["studio"]:
+                meta["studioId"] = studio_ref(st,meta["studio"])[0]
+            title = hit["title"]
+            if not strong or not cfg["key"] or not title:
+                continue
+            if title not in searches:
+                searches[title] = st.tpdb("/scenes?q=%s&per_page=25&page=1"%urllib.parse.quote(title,safe="")) or []
+            row = matching_release(hit, searches[title])
+            if not row:
+                continue
+            direct = [h for h in hits if h["source"] == "ThePornDB"]
+            if direct and any(h["id"] != row.get("id") for h in direct):
+                continue
+            meta["cross"] = True
+            meta["links"].append("https://theporndb.net/scenes/"+row["slug"])
+            meta["details"] = meta["details"] or row.get("description") or ""
+            meta["date"] = meta["date"] or row.get("date") or ""
+            meta["remoteDuration"] = parse_duration(row.get("duration"))
+            poster = row.get("poster") or ""
+            if re.match(r"^https://thumb\.theporndb\.net/",poster):
+                meta["poster"] = poster
+        except Exception:
+            meta["unavailable"] = True
+    match = re.fullmatch(r"https://theporndb\.net/scenes/([a-zA-Z0-9_-]+)",url or "")
+    if match and cfg["key"]:
+        try:
+            film = st.tpdb("/scenes/"+match[1])
+            expected = cast_set(p.get("name") for p in film.get("performers") or [] if p)
+            if expected:
+                report["comparison"] = {"common":len(expected & union), "expected":len(expected),
+                                        "extra":len(union-expected), "url":url,
+                                        "verified":sum(x["strong"] for x in report["metadata"].values())}
+        except Exception:
+            report["failed"].append("TPDB film")
+    return report
+
+
 def review_edition(st, args):
     report = scene_proof(st, list(dict.fromkeys(json.loads(args["ids"]))))
+    scene_metadata(st,report,args.get("url"))
     report["covers"] = {}
     report["art"] = []
     link = movie_key_of(args.get("url"))
@@ -812,7 +906,7 @@ def decide_match(lst):
     seen, uniq = set(), []
     for x in sorted(lst, key=lambda x: -x["score"]):
         n = title_norm(x["title"])
-        k = "%s|%s|%s" % (x["src"], n["compact"], n["vol"])
+        k = (x.get("key") if x["src"]=="tpdb" else None) or "%s|%s|%s" % (x["src"], n["compact"], n["vol"])
         if k not in seen:
             seen.add(k)
             uniq.append(x)
@@ -1460,7 +1554,7 @@ class Stash(object):
             details = adm_details(link)
             studio = details["studio"]
             if studio["name"]:
-                studio["stored_id"] = self.find_one("studio", studio["name"])
+                studio["stored_id"] = studio_ref(self, studio["name"])[0]
             return details
         d = self.q("""query ($u: String!) { scrapeGroupURL(url: $u) { name aliases duration date director urls synopsis
           studio { stored_id name } tags { stored_id name } front_image back_image } }""", {"u": url})
@@ -1538,6 +1632,304 @@ def tpdb_get_movie(st, ident):
     return tpdb_movie(st.tpdb("/movies/%s" % urllib.parse.quote(str(ident), safe="")))
 
 
+def tpdb_identity(link):
+    return bool(re.match(r"^https?://(?:[\w-]+\.)*theporndb\.net(?:/|$)", link or "", re.I))
+
+
+def tpdb_scene_link(link):
+    return tpdb_identity(link) and bool(tpdb_scene_of(link))
+
+
+def fingerprint_proof(file, remote):
+    found = set()
+    for hit in remote.get("hashes") or []:
+        kind = same_print(file, {"fingerprints": [dict(hit, algorithm=hit.get("type"))]})
+        if kind:
+            found.add(kind)
+    return sorted(found)
+
+
+def correction_rows(st, group, raw):
+    members = group["members"]
+    if not 1 <= len(members) <= 100:
+        raise ValueError(ui_text("Select a group with 1–100 scenes.", "Sélectionner un groupe de 1 à 100 scènes."))
+    local = st.q("""query($ids:[ID!]){findScenes(ids:$ids,filter:{per_page:-1}){
+        scenes{id title updated_at urls stash_ids{endpoint stash_id} performers{id name}
+        files{id duration fingerprints{type value}}}}}""", {"ids":sorted(members)})["findScenes"]["scenes"]
+    if {str(s["id"]) for s in local} != set(members):
+        raise ValueError(ui_text("Scenes have changed since the group was read.", "Scènes modifiées depuis la lecture du groupe."))
+    catalog = raw.get("scenes") or []
+    endpoint = st.setup().get("endpoint")
+    records, changes, owners = [], {}, {}
+    stamp = []
+    for s in sorted(local, key=lambda x: (members[str(x["id"])] or 99999, str(x["id"]))):
+        sid = str(s["id"])
+        files = s["files"]
+        file = files[0] if len(files) == 1 else {}
+        proofs = [(pos, remote, fingerprint_proof(file, remote)) for pos, remote in enumerate(catalog, 1)]
+        matches = [p for p in proofs if p[2]]
+        row = {"id": sid, "slot":members[sid], "title":s["title"], "duration":file.get("duration"),
+               "cast":[p["name"] for p in s["performers"]], "state":"unknown"}
+        records.append(row)
+        stamp.append([sid, s["updated_at"], s["urls"], s["stash_ids"], files])
+        if len(matches) != 1:
+            if matches:
+                row["state"] = "ambiguous"
+            continue
+        pos, candidate, proof = matches[0]
+        uid = str(candidate.get("id") or "")
+        if not uid or not re.fullmatch(r"[a-zA-Z0-9_-]+", uid):
+            continue
+        owners.setdefault(uid, []).append(row)
+        row.update(number=pos, proof=proof, remote=candidate.get("title") or "",
+                   seconds=candidate.get("duration"), image=candidate.get("image") or "",
+                   people=[(p.get("parent") or {}).get("name") or p.get("name") for p in candidate.get("performers") or []])
+        if len(proof) < 2:
+            row["state"] = "weak"
+            continue
+        ids = [x for x in s["stash_ids"] if tpdb_identity(x["endpoint"])]
+        targets = {lc(candidate.get(k)) for k in ("id","_id","slug","uuid") if candidate.get(k)}
+        links = [u for u in s["urls"] if tpdb_scene_link(u)]
+        row["fromSlots"] = sorted({n for n, x, _ in proofs if catalog_scene_keys(s) &
+                                   {lc(x.get(k)) for k in ("id","_id","slug","uuid") if x.get(k)}})
+        if not tpdb_identity(endpoint) or any(x["endpoint"] != endpoint for x in ids):
+            row["state"] = "endpoint"
+            continue
+        row["url"] = "https://theporndb.net/scenes/" + urllib.parse.quote(candidate.get("slug") or uid, safe="-._~")
+        patch = {}
+        if len(ids) != 1 or lc(ids[0]["stash_id"]) != lc(uid):
+            patch["stash_ids"] = [x for x in s["stash_ids"] if not tpdb_identity(x["endpoint"])] + [
+                {"endpoint":endpoint, "stash_id":uid}]
+        if not links or any(lc(tpdb_scene_of(u)) not in targets for u in links):
+            patch["urls"] = [u for u in s["urls"] if not tpdb_scene_link(u)] + [row["url"]]
+        row["state"] = "fix" if patch else "ok"
+        row["fields"] = sorted(patch)
+        if patch:
+            changes[sid] = {"id":sid,"before":{k:s[k] for k in patch},"after":patch,"fields":sorted(patch)}
+    for rows in owners.values():
+        if len(rows) > 1:
+            for row in rows:
+                row["state"] = "ambiguous"
+                changes.pop(row["id"], None)
+    preview = {"film": raw.get("title"), "rows": records, "count":len(changes),
+               "token":audit_digest([group["urls"],members,stamp,changes,raw.get("id")])}
+    return preview, changes
+
+
+def check_associations(st, cmd):
+    gid = str(cmd["group"])
+    group = audit_group(st, gid)
+    links = {x["key"][5:] for x in map(movie_key_of, group["urls"]) if x and x["src"] == "tpdb"}
+    if len(links) != 1:
+        raise ValueError(ui_text("Check the TPDB movie URL for this group.", "Vérifier le lien film TPDB du groupe."))
+    raw = st.tpdb("/movies/" + urllib.parse.quote(links.pop(), safe=""))
+    if not raw or not raw.get("scenes"):
+        raise ValueError(ui_text("TPDB scene list unavailable.", "Liste de scènes TPDB indisponible."))
+    if cmd.get("action") == "preview":
+        return correction_rows(st, group, raw)[0]
+    if cmd.get("action") != "apply":
+        raise ValueError("Action invalide.")
+    with MovieLock(st):
+        current = audit_group(st, gid)
+        if current["urls"] != group["urls"] or current["members"] != group["members"]:
+            raise ValueError(ui_text("Group changed. Check again.", "Groupe modifié. Recommencer le contrôle."))
+        preview, changes = correction_rows(st, current, raw)
+        if not changes or cmd.get("token") != preview["token"]:
+            raise ValueError(ui_text("Preview expired. Check again.", "Aperçu périmé. Recommencer le contrôle."))
+        batch = "tpdb-" + str(time.time_ns())
+        st.ensure_batch(batch, "make", "Liens TPDB · " + current["name"])
+        for sid, entry in changes.items():
+            fresh = st.scenes([sid]).get(sid)
+            if not fresh or any(fresh[k] != v for k,v in entry["before"].items()):
+                raise ValueError(ui_text("Scene changed. Check History before resuming.", "Scène modifiée. Vérifier l’historique avant de reprendre."))
+            log_into(st, batch, lambda b: dict(b, scenes=b["scenes"] + [entry]))
+            st.q("mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}", {"i":dict(entry["after"],id=sid)})
+        after = correction_rows(st, audit_group(st, gid), raw)[0]
+        if any(r["state"] != "ok" for r in after["rows"] if r["id"] in changes):
+            raise ValueError(ui_text("Verification incomplete. Check History.", "Contrôle incomplet. Vérifier l’historique."))
+        return after
+
+
+def scrape_target(scene, movie):
+    """A local scene number is not a TPDB identity."""
+    keys = catalog_scene_keys(scene)
+    candidates = [x for x in movie.get("scenes", []) if keys and keys <= set(x.get("ids", []))]
+    if len(candidates) != 1:
+        return None
+    target = candidates[0]
+    seconds = target.get("duration")
+    if not seconds or not dur_of(scene) or abs(dur_of(scene) - seconds) > max(10, seconds * .05):
+        return None
+    return target
+
+
+
+def catalog_scene_keys(scene):
+    ids = {lc(tpdb_scene_of(u)) for u in scene.get("urls") or []
+           if re.match(r"^https?://(?:www\.)?theporndb\.net/scenes/", u, re.I)}
+    ids.update(lc(x.get("stash_id")) for x in scene.get("stash_ids") or []
+               if re.match(r"^https?://(?:[\w-]+\.)*theporndb\.net(?:/|$)", x.get("endpoint") or "", re.I))
+    return ids - {""}
+
+
+def library_pages(st):
+    page, seen = 1, set()
+    while True:
+        data = st.q("""query($page:Int!){findScenes(filter:{page:$page,per_page:1000,sort:"id",direction:ASC}){
+            count scenes{id title urls files{duration} stash_ids{endpoint stash_id}}}}""", {"page": page})["findScenes"]
+        for scene in data["scenes"]:
+            if scene["id"] in seen:
+                raise ValueError(ui_text("Library changed. Search again.", "Bibliothèque modifiée. Relancer la recherche."))
+            seen.add(scene["id"])
+            yield scene
+        if len(seen) == data["count"]:
+            return
+        if not data["scenes"] or len(seen) > data["count"]:
+            raise ValueError(ui_text("Library read incomplete.", "Lecture de la bibliothèque incomplète."))
+        page += 1
+
+
+def match_inventory(group, movie, library):
+    members = group["members"]
+    index, titles = {}, {}
+    rows = []
+    for n, item in enumerate(movie["scenes"], 1):
+        ids = sorted(set(item["ids"]) - {""})
+        bonus = bool(re.search(r"^(?:BTS\b|behind the scenes\b|making[- ]of\b|bonus\b|trailer\b)", item["title"], re.I))
+        rows.append({"number": n, "title": item["title"], "seconds": item["duration"], "bonus": bonus,
+                     "ids": ids, "hits": [], "occupied": [sid for sid, i in members.items() if i == n]})
+        for key in ids:
+            index.setdefault(key, set()).add(n)
+        if len(norm(item["title"])) >= 8:
+            titles.setdefault(norm(item["title"]), set()).add(n)
+    full, unplaced = [], []
+    for scene in library:
+        sid, seconds = str(scene["id"]), dur_of(scene)
+        keys = catalog_scene_keys(scene)
+        exact = set().union(*(index.get(k, set()) for k in keys))
+        numbers = exact or (titles.get(norm(scene.get("title") or ""), set()) if not keys else set())
+        if sid in members and seconds:
+            numbers = numbers | {r["number"] for r in rows if r["seconds"] and abs(seconds - r["seconds"]) <= 3}
+        if sid in members and not exact:
+            if len(rows) > 1 and seconds >= FULL_SEC and movie.get("duration") and abs(seconds - movie["duration"]) < movie["duration"] * .05:
+                full.append({"id":sid,"seconds":seconds})
+            else:
+                unplaced.append({"id":sid,"seconds":seconds})
+        for n in numbers:
+            row = rows[n - 1]
+            diff = abs(seconds - row["seconds"]) if seconds and row["seconds"] else None
+            identity = n in exact
+            if not identity and (diff is None or diff > 3):
+                continue
+            row["hits"].append({"id": sid, "title": scene.get("title") or "", "seconds": seconds,
+                                "linked": sid in members, "exact": identity, "slot": members.get(sid),
+                                "durationOnly": not identity and n not in titles.get(norm(scene.get("title") or ""), set()),
+                                "conflict": identity and (len(exact) != 1 or bool(keys - set(row["ids"]))
+                                or (diff is not None and diff > max(10, row["seconds"] * .05)))})
+    for row in rows:
+        hits = row["hits"]
+        exact = [x for x in hits if x["exact"]]
+        row["conflict"] = len(exact) > 1 or any(h["conflict"] for h in exact)
+        row["linked"] = bool(not row["conflict"] and any(x["linked"] for x in exact))
+        row["canLink"] = bool(len(exact) == 1 and not row["linked"] and not row["occupied"]
+                              and not exact[0]["conflict"] and exact[0]["seconds"]
+                              and not any(h["linked"] for h in hits))
+    if any(r["conflict"] or r["bonus"] for r in rows):
+        for row in rows:
+            row["canLink"] = False
+    result = {"duration":movie.get("duration"), "film": movie["title"], "rows": rows, "full": full, "unplaced": unplaced,
+              "linked": sum(r["linked"] for r in rows)}
+    result["token"] = audit_digest([group["id"], group["urls"], members, movie["id"], result])
+    return result
+
+
+def reconcile(st, cmd):
+    gid = str(cmd["group"])
+    group = audit_group(st, gid)
+    links = {x["key"][5:] for x in map(movie_key_of, group["urls"]) if x and x["src"] == "tpdb"}
+    inferred = False
+    if not links and len(group["members"]) == 1 and cmd.get("action") == "preview":
+        sid = next(iter(group["members"]))
+        scene = st.scenes([sid])[sid]
+        info = scene_catalog(st, scene)
+        if info["state"] == "none":
+            return {"rows": [], "message": ui_text("TPDB does not associate this scene with a movie.", "TPDB ne relie pas cette scène à un film.")}
+        if info.get("total") != 1 or not info.get("films"):
+            return {"rows": [], "message": ui_text("Parent movie unknown or ambiguous. Check the group URL.", "Film parent ambigu ou inconnu. Vérifier le lien du groupe.")}
+        links.add(info["films"][0]["key"])
+        inferred = True
+    if len(links) != 1:
+        raise ValueError(ui_text("Check the TPDB movie URL for this group.", "Vérifier le lien film TPDB du groupe."))
+    movie = tpdb_get_movie(st, links.pop())
+    if not movie:
+        raise ValueError("Film TPDB inaccessible.")
+    result = match_inventory(group, movie, library_pages(st) if movie["scenes"] else ())
+    if cmd.get("action") == "preview":
+        if inferred:
+            result["message"] = ui_text("Movie inferred from scene. Verify and add its URL to the group before linking.", "Film déduit de la scène. Vérifier et ajouter son lien au groupe avant association.")
+            for row in result["rows"]:
+                row["canLink"] = False
+        return result
+    if cmd.get("action") != "link" or cmd.get("token") != result["token"]:
+        raise ValueError(ui_text("Results changed. Search again.", "Résultats modifiés. Relancer la recherche."))
+    n, sid = int(cmd["number"]), str(cmd["scene"])
+    row = next((r for r in result["rows"] if r["number"] == n), None)
+    if not row or not row["canLink"] or not any(h["id"] == sid and h["exact"] for h in row["hits"]):
+        raise ValueError(ui_text("Ambiguous match or position already occupied.", "Association ambiguë ou numéro déjà occupé."))
+    with MovieLock(st):
+        current = audit_group(st, gid)
+        scene = st.scenes([sid]).get(sid)
+        if (group["members"] != current["members"] or group["urls"] != current["urls"] or not scene
+                or not catalog_scene_keys(scene) or catalog_scene_keys(scene) - set(row["ids"])
+                or dur_of(scene) != next(h["seconds"] for h in row["hits"] if h["id"] == sid)
+                or any(str(g["group"]["id"]) == gid for g in scene["groups"])):
+            raise ValueError(ui_text("The group or scene has changed.", "Le groupe ou la scène a changé."))
+        updated = with_group(scene["groups"], gid, n)
+        batch = "match-" + str(time.time_ns())
+        st.ensure_batch(batch, "make", ui_text("Link · %s · scene %s", "Association · %s · scène %s") % (group["name"], n))
+        entry = {"id": sid, "before": scene_before(scene), "fields": ["groups"], "after": {"groups": updated}}
+        log_into(st, batch, lambda b: dict(b, scenes=b["scenes"] + [entry]))
+        st.q("mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}", {"i": {"id": sid, "groups": updated}})
+        if audit_group(st, gid)["members"].get(sid) != n:
+            raise ValueError(ui_text("Link not confirmed. Reload the group.", "Association non confirmée. Relire le groupe."))
+    return {"linked": sid}
+
+
+
+def scene_catalog(st, scene):
+    """Check a scene's actual parent releases without guessing from its title."""
+    ids = [tpdb_scene_of(u) for u in scene.get("urls") or []]
+    ids += [x.get("stash_id") for x in scene.get("stash_ids") or []
+            if "theporndb" in lc(x.get("endpoint"))]
+    keys = list(dict.fromkeys(i for i in ids if i))
+    if not keys:
+        return {"state": "unknown"}
+    parents = {}
+    incomplete = False
+    for ident in keys:
+        data = st.tpdb("/scenes/" + urllib.parse.quote(str(ident), safe=""))
+        if not isinstance((data or {}).get("movies"), list):
+            incomplete = True
+            continue
+        for row in data["movies"]:
+            key = row.get("slug") or row.get("id")
+            if key:
+                parents[key] = row
+            else:
+                incomplete = True
+    if not parents:
+        return {"state": "unknown" if incomplete else "none"}
+    films = []
+    for key in list(parents)[:5]:
+        movie = tpdb_get_movie(st, key)
+        if not movie:
+            continue
+        count = len(movie["scenes"])
+        films.append({"key": str(key), "name": movie["title"], "count": count or None,
+                      "number": tpdb_index_of(scene, None, movie)})
+    return {"state": "linked" if films else "unknown", "films": films, "total": len(parents)}
+
+
 def tpdb_for(st, cand, links):
     for l in links:
         if l["src"] == "tpdb":
@@ -1574,6 +1966,7 @@ def search_site(st, src, title, ctx, notes):
             out.append({"src": "tpdb", "key": "tpdb:%s" % lc(x["slug"]), "url": "https://theporndb.net/movies/%s" % x["slug"],
                         "title": x.get("title") or "", "cover": x.get("poster") or x.get("image") or "", "studio": (x.get("site") or {}).get("name") or "",
                         "date": x.get("date") or "", "duration": parse_duration(x.get("duration")),
+                        "versions": versions(x), "count": len(x.get("scenes") or []) or x.get("scene_count"),
                         "performers": [p.get("name") for p in x.get("performers") or [] if p and p.get("name")]})
         return out
     scored = []
@@ -1603,6 +1996,212 @@ def search_site(st, src, title, ctx, notes):
     return sorted(top, key=lambda x: -x["score"])
 
 
+def studio_key(name):
+    # Treat only a complete bare host as a label. No arbitrary URL path,
+    # network suffix or production-company suffix is a studio alias.
+    value = (name or "").strip()
+    host = re.fullmatch(r"(?:https?://)?(?:www\.)?([a-z0-9-]+)\s*\.\s*(?:com|net|org|tv|xxx)/?", value, re.I)
+    return norm(host[1] if host else value)
+
+
+def studio_index(st):
+    if "studio_index" not in st.cache:
+        rows = st.q("{findStudios(filter:{per_page:-1}){studios{id name aliases stash_ids{endpoint stash_id}}}}")["findStudios"]["studios"]
+        index, owners = {}, {}
+        for row in rows:
+            sid = str(row["id"])
+            for name in [row["name"]] + (row.get("aliases") or []):
+                key = studio_key(name)
+                if key:
+                    index.setdefault(key, {})[sid] = row["name"]
+            for link in row.get("stash_ids") or []:
+                owners.setdefault((link["endpoint"].rstrip("/"),link["stash_id"]),set()).add(sid)
+        st.cache["studio_owners"] = owners
+        st.cache["studio_index"] = index
+    return st.cache["studio_index"]
+
+
+def verified_studio(st, name):
+    """Return either an existing ID or a complete creation payload, never a bare name."""
+    key = studio_key(name)
+    if not key or key in ("unknown","none","various","na","other","independent","inconnu","sansstudio"):
+        return None, None
+    hits = studio_index(st).get(key,{})
+    if hits:
+        return (next(iter(hits)), None) if len(hits)==1 else (None,None)
+    # A domain is useful for reuse, never as the name of a new record.
+    if re.search(r"(?:\.\s*[a-z]{2,}/?$|://|[/\\@])",name,re.I):
+        return None,None
+    cfg = st.setup()
+    refs, owners, urls = [], set(), []
+    payload = {}
+    for ep in dict.fromkeys([cfg.get("stashdb"),cfg.get("endpoint")]):
+        if not ep:
+            continue
+        try:
+            rows = st.q("""query($ep:String!,$name:String!){
+                scrapeSingleStudio(source:{stash_box_endpoint:$ep},input:{query:$name}){
+                name remote_site_id image details urls}}""",{"ep":ep,"name":name})["scrapeSingleStudio"] or []
+        except Exception:
+            return None,None
+        exact = [r for r in rows if lc(r.get("name")).strip()==lc(name).strip()]
+        if len(exact)>1:
+            return None,None
+        if not exact:
+            continue
+        row=exact[0]
+        rid=row.get("remote_site_id") or ""
+        if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",rid,re.I):
+            return None,None
+        owners.update(st.cache["studio_owners"].get((ep.rstrip("/"),rid),set()))
+        refs.append({"endpoint":ep,"stash_id":rid})
+        payload.setdefault("name",row["name"].strip())
+        if row.get("details"):
+            payload.setdefault("details",row["details"])
+        logo=row.get("image") or ""
+        if re.fullmatch(r"https://(?:cdn\.)?(?:stashdb\.org|theporndb\.net)/[^\s]+",logo):
+            payload.setdefault("image",logo)
+        if urllib.parse.urlsplit(ep).hostname=="stashdb.org":
+            urls.append("https://stashdb.org/studios/"+rid)
+        for u in row.get("urls") or []:
+            if re.fullmatch(r"https://[a-zA-Z0-9.-]+(?:/[^\s]*)?",u or "") and u not in urls:
+                urls.append(u)
+    if owners:
+        return (next(iter(owners)), None) if len(owners)==1 else (None,None)
+    if not refs:
+        return None,None
+    # Scrapes can take seconds. A different client may have inserted the studio.
+    st.cache.pop("studio_index",None)
+    hits = studio_index(st).get(key,{})
+    for ref in refs:
+        owners.update(st.cache["studio_owners"].get((ref["endpoint"].rstrip("/"),ref["stash_id"]),set()))
+    existing = owners | set(hits)
+    if existing:
+        return (next(iter(existing)),None) if len(existing)==1 else (None,None)
+    return None,dict(payload,stash_ids=refs,urls=urls)
+
+
+def parent_name(file):
+    parts = re.split(r"[/\\]", file.get("path") or "")
+    return file.get("folder") or (parts[-2] if len(parts)>1 else "")
+
+
+def studio_ref(st, name):
+    hits = studio_index(st).get(studio_key(name), {})
+    return next(iter(hits.items())) if len(hits) == 1 else (None, None)
+
+
+def evidence_context(st, cand, title):
+    sc = cand.get("scenes") or []
+    ctx = context_of(cand)
+    files = [f for row in sc for f in row.get("files") or []]
+    folders = {parent_name(f) for f in files}
+    folder = next(iter(folders)) if len(folders) == 1 else ""
+    years = re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", folder)
+    ctx["folderYear"] = int(years[-1]) if years and years[-1] not in title else None
+    ctx["folderStudio"] = None
+    ctx["localCount"] = len(sc)
+    ctx["total"] = round(sum(dur_of(x) for x in sc), 3) if sc and all(len(x.get("files") or []) == 1 and dur_of(x)>0 for x in sc) else None
+    if folder and norm(title):
+        # Match only the full prefix immediately before the film title.
+        prefix, sep, _ = norm(folder).partition(norm(title))
+        if not sep:
+            prefix = norm(folder)
+        if prefix and len(prefix)>=3:
+            _, name = studio_ref(st,prefix)
+            if name:
+                ctx["folderStudio"] = name
+                if not ctx["studios"]:
+                    ctx["studios"].append(name)
+    return ctx
+
+
+def versions(row):
+    values = {parse_duration(row.get("duration"))}
+    for fp in row.get("hashes") or []:
+        if isinstance(fp,dict) and str(fp.get("type","")).upper() in ("OSHASH","PHASH") and fp.get("hash"):
+            values.add(parse_duration(fp.get("duration")))
+    return sorted(d for d in values if d and 0<d<86400)
+
+
+def rank_edition(title, item, ctx):
+    base = title_score(title,item["title"])
+    names = {norm(x) for x in ctx["studios"] if norm(x)}
+    studio = norm(item.get("studio"))
+    known = bool(names and studio)
+    same = bool(known and studio in names)
+    total = ctx["total"]
+    lengths = item.get("versions") or ([item["duration"]] if item.get("duration") else [])
+    near = min(lengths,key=lambda x:abs(x-total)) if total and lengths else None
+    delta = round(abs(near-total),3) if near else None
+    year = str(item.get("date") or "")[:4]
+    years = [ctx["folderYear"]] if ctx["folderYear"] else ctx["years"]
+    cast = {norm(n) for n in ctx["performers"] if norm(n)}
+    other = {norm(n) for n in item.get("performers") or [] if norm(n)}
+    count = item.get("count")
+    details = [ui_text("Exact title", "Titre exact") if base==1 else ui_text("Different title", "Titre différent")]
+    points = {"title":round(35*base,2),"studio":25 if same else 0,
+              "duration":20 if near and delta<=max(4,total*.01) else 10 if near and delta<=total*.03 else 0,
+              "cast":round(10*len(cast&other)/len(cast|other),2) if cast and other else 0,
+              "year":5 if year.isdigit() and int(year) in years else 0,
+              "structure":5 if count and count==ctx["localCount"] else 0}
+    if known:
+        details.append((ui_text("Studio identified from folder", "Studio reconnu depuis le dossier") if ctx["folderStudio"] and norm(ctx["folderStudio"])==studio else ui_text("Same studio", "Studio identique")) if same else ui_text("Different studio · expected ", "Studio différent · attendu ") + ", ".join(ctx["studios"]))
+    if near:
+        label = ui_text("Combined duration", "Durée cumulée") if ctx["localCount"]>1 else ui_text("Local duration", "Durée locale")
+        label += ui_text(" matches", " compatible") if points["duration"]==20 else ui_text(" to check", " à vérifier")
+        details.append((label+ui_text(" · difference %.2f s (%s s / %s s)", " · écart de %.2f s (%s s / %s s)")%(delta,total,near)).replace(".",ui_text(".",",")))
+    if year.isdigit() and years:
+        details.append((ui_text("Same year", "Année identique") if points["year"] else ui_text("Different year", "Année différente"))+" · "+year+" / "+str(years[0]))
+    if cast and other:
+        details.append(ui_text("%d shared performer(s)", "%d interprète(s) en commun")%len(cast&other))
+    if count:
+        details.append(ui_text("Scenes · %s local / %s listed", "Scènes · %s locales / %s référencées")%(ctx["localCount"],count))
+    if item["src"]=="tpdb_scene":
+        details.append(ui_text("Check individual scene matches", "Correspondance individuelle des scènes à vérifier"))
+    score=sum(points.values())
+    if base<.9 and known and not same:
+        score*=.25
+    weak=score<55 or (known and not same) or base<.75
+    item.update(score=round(score/100,4),base=base,points=points,evidence=details,weak=weak,
+                probable=score>=75 and not weak and base>=.9,delta=delta)
+    return item
+
+
+def scene_choices(st, title):
+    rows=st.tpdb("/scenes?q=%s&per_page=25&page=1"%urllib.parse.quote(title,safe="")) or []
+    out=[]
+    for row in rows:
+        slug=row.get("slug") or ""
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+",slug) or title_score(title,row.get("title") or "")<.8:
+            continue
+        out.append({"src":"tpdb_scene","key":"tpdb_scene:"+slug,"url":"https://theporndb.net/scenes/"+slug,
+                    "title":row["title"],"studio":(row.get("site") or {}).get("name") or "",
+                    "date":row.get("date") or "","cover":row.get("poster") or row.get("image") or "",
+                    "duration":parse_duration(row.get("duration")),"versions":versions(row),
+                    "performers":[x["name"] for x in row.get("performers") or [] if x and x.get("name")]})
+    return out
+
+
+def scene_supplement(st,cand,pick):
+    match=re.fullmatch(r"https://theporndb\.net/scenes/([a-zA-Z0-9_-]+)", pick.get("url") or "")
+    if not match or pick.get("auto"):
+        raise ValueError(ui_text("Invalid scene source", "Source de scène invalide"))
+    row=st.tpdb("/scenes/"+match[1])
+    if not row or row.get("slug")!=match[1] or title_score(pick.get("title") or "",row.get("title") or "")<.9:
+        raise ValueError(ui_text("Scene record changed", "Fiche de scène modifiée"))
+    studio=(row.get("site") or {}).get("name") or ""
+    sid,name=studio_ref(st,studio)
+    ctx=evidence_context(st,cand,cand.get("title") or "")
+    # Never use the duration, identifier or scene order of a single provider
+    # scene as if it described every local part.
+    return {"title":row["title"],"sceneSource":True,"studio":name or studio,"studio_id":sid,
+            "date":row.get("date") or "","duration":round(ctx["total"]) if ctx["total"] else None,
+            "url":pick["url"],"synopsis":row.get("description") or "",
+            "director":", ".join(x["name"] for x in row.get("directors") or [] if x.get("name")),
+            "front":row.get("poster") or row.get("image") or "","back":"","scenes":[],"markers":[]}
+
+
 def name_search(st, cand, title, notes):
     ctx = context_of(cand)
     # Keep the original grouping key. Split only known studio prefixes.
@@ -1625,8 +2224,6 @@ def name_search(st, cand, title, notes):
             notes.append("StashDB: " + type(exc).__name__)
     # Marketplace and scene-discovered DVDs always require confirmation.
     choices = sorted({x["key"]: x for x in reversed(choices)}.values(), key=lambda x: -x["score"])
-    if choices and choices[0]["score"] >= SURE:
-        choices = [x for x in choices if x["score"] >= SURE - SURE_GAP]
     # Some first editions have no printed number. Require two independent cast clues.
     if not choices and title_norm(title)["vol"] == 1 and "adm" in sites:
         base = volume_queries(title)[-1]
@@ -1649,6 +2246,19 @@ def name_search(st, cand, title, notes):
                     continue
     if title_norm(title)["vol"] is not None and len(choices) > 1:
         use = None
+    if isinstance(st, Stash):
+        context = evidence_context(st,cand,title)
+        if st.setup()["key"]:
+            sites.append("tpdb_scene")
+            try:
+                choices.extend(scene_choices(st,title))
+            except Exception as exc:
+                notes.append("ThePornDB Scenes · recherche indisponible ("+type(exc).__name__+")")
+        choices=list({x["key"]:rank_edition(title,x,context) for x in choices}.values())
+        choices.sort(key=lambda x:(x["weak"],-x["score"],x["src"]=="tpdb_scene"))
+        if use and (not choices or use["key"]!=choices[0]["key"] or not choices[0]["probable"]
+                    or (len(choices)>1 and not choices[1]["weak"] and choices[0]["score"]-choices[1]["score"]<SURE_GAP)):
+            use=None
     return use, choices, sites
 
 
@@ -1656,7 +2266,7 @@ def with_studio(st, movie):
     # ThePornDB names a studio ("site"); the one Stash has, by name or alias
     if movie and movie.get("studio") and not movie.get("studio_id"):
         try:
-            movie["studio_id"] = st.find_one("studio", movie["studio"])
+            movie["studio_id"] = studio_ref(st,movie["studio"])[0] if isinstance(st,Stash) else st.find_one("studio",movie["studio"])
         except Exception:
             pass
     return movie
@@ -1668,6 +2278,10 @@ def lookup(st, cand):
     nothing (a clear match is used, otherwise the closest few come back)."""
     notes, scraped, movie, choices, searched = [], None, None, [], []
     pick = cand.get("pick")
+    if pick and pick.get("src")=="tpdb_scene":
+        return {"movie":scene_supplement(st,cand,pick),"pick":pick,"scraped":None,"choices":[],
+                "notes":[ui_text("TPDB Scenes · Files will not inherit the scene ID or cast.", "Source TPDB Scènes · les identifiants et la distribution ne sont pas attribués aux fichiers.")],
+                "searched":["tpdb_scene"],"ae":None}
     links = sorted(links_of(cand, pick), key=lambda l: SRC_ORDER.index(l["src"]) if l["src"] in SRC_ORDER else 9)
     for l in links:
         if l["src"] == "tpdb" or not st.scraper_for(l["url"]):
@@ -1745,13 +2359,13 @@ def parked_note(n):
 # Audit & Repair: strict, independent from cached lookup results.
 def audit_group(st, gid):
     if not re.fullmatch(r"[1-9]\d*", str(gid)):
-        raise ValueError("ID de groupe invalide")
+        raise ValueError(ui_text("Invalid group ID", "ID de groupe invalide"))
     g = st.q("""query($id:ID!){findGroup(id:$id){id name aliases date duration rating100
         studio{id name} director synopsis urls tags{id} updated_at custom_fields
         containing_groups{group{id}} sub_groups{group{id}} front_image_path back_image_path
         scenes{id groups{group{id} scene_index}}}}""", {"id": str(gid)})["findGroup"]
     if not g:
-        raise ValueError("Groupe absent. Actualiser l’audit.")
+        raise ValueError(ui_text("Group missing. Refresh the audit.", "Groupe absent. Actualiser l’audit."))
     members = {}
     for s in g.pop("scenes"):
         members[str(s["id"])] = next(x["scene_index"] for x in s["groups"] if str(x["group"]["id"]) == str(gid))
@@ -1775,29 +2389,29 @@ def audit_cover(st, g, side):
     with urllib.request.urlopen(req, context=st.ctx, timeout=15) as response:
         data = response.read(16777217)
         if not data or len(data) > 16777216 or not response.headers.get("Content-Type", "").startswith("image/"):
-            raise ValueError("Sauvegarde de jaquette impossible.")
+            raise ValueError(ui_text("Could not back up the cover.", "Sauvegarde de jaquette impossible."))
         mime = response.headers.get_content_type()
     return "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
 
 
 def audit_merge_check(st, source, keep):
     if source["id"] == keep["id"] or not source["members"] or source["members"] != keep["members"]:
-        raise ValueError("Scènes ou numérotation différentes.")
+        raise ValueError(ui_text("Different scenes or scene numbers.", "Scènes ou numérotation différentes."))
     if not source["urls"] or sorted(source["urls"]) != sorted(keep["urls"]) or source["name"] != keep["name"]:
-        raise ValueError("Titre ou liens différents. Fusion refusée.")
+        raise ValueError(ui_text("Different titles or links. Merge blocked.", "Titre ou liens différents. Fusion refusée."))
     if any(source.get(k) for k in ("custom_fields", "sub_groups", "containing_groups")):
-        raise ValueError("Champs personnalisés ou hiérarchie à préserver.")
+        raise ValueError(ui_text("Preserve custom fields or hierarchy.", "Champs personnalisés ou hiérarchie à préserver."))
     for key in ("aliases", "date", "duration", "rating100", "director", "synopsis", "studio"):
         if source.get(key) not in (None, "") and source[key] != keep.get(key):
-            raise ValueError("Valeur à préserver : " + key + ". Inverser le choix ou examiner les fiches.")
+            raise ValueError(ui_text("Value to preserve: ", "Valeur à préserver : ") + key + ui_text(". Reverse the choice or review the records.", ". Inverser le choix ou examiner les fiches."))
     if not {t["id"] for t in source["tags"]} <= {t["id"] for t in keep["tags"]}:
-        raise ValueError("Tags absents de la fiche conservée.")
+        raise ValueError(ui_text("The retained group lacks tags.", "Tags absents de la fiche conservée."))
     covers = {}
     for side in ("front", "back"):
         value = audit_cover(st, source, side)
         if value:
             if value != audit_cover(st, keep, side):
-                raise ValueError("Jaquettes différentes. Fusion refusée.")
+                raise ValueError(ui_text("Different covers. Merge blocked.", "Jaquettes différentes. Fusion refusée."))
             covers[side + "_image"] = value
     return covers
 
@@ -1814,21 +2428,21 @@ def audit_plan(st, cmd):
         covers = audit_merge_check(st, old, keep)
         return {"old": old, "keep": keep, "images": covers, "action": "merge"}
     if cmd["action"] != "edit":
-        raise ValueError("Action inconnue")
+        raise ValueError(ui_text("Unknown action", "Action inconnue"))
     before = audit_fields(old)
     after = {**before, **cmd["patch"]}
     if set(after) != set(before) or not after["name"].strip():
-        raise ValueError("Champs invalides")
+        raise ValueError(ui_text("Invalid fields", "Champs invalides"))
     if after["date"] and before["date"] != after["date"]:
         datetime.date.fromisoformat(after["date"])
     if after["studio_id"] and after["studio_id"] != before["studio_id"]:
         if not st.q("query($id:ID!){findStudio(id:$id){id}}", {"id": after["studio_id"]})["findStudio"]:
-            raise ValueError("Studio introuvable")
+            raise ValueError(ui_text("Studio not found", "Studio introuvable"))
     if not isinstance(after["urls"], list) or any(not re.match(r"^https?://[^\s]+$", u) for u in after["urls"] if u not in before["urls"]):
-        raise ValueError("URL invalide")
+        raise ValueError(ui_text("Invalid URL", "URL invalide"))
     patch = {k: v for k, v in after.items() if before[k] != v}
     if not patch:
-        raise ValueError("Aucune modification")
+        raise ValueError(ui_text("No changes", "Aucune modification"))
     return {"old": old, "action": "edit", "patch": patch}
 
 
@@ -1858,22 +2472,22 @@ def audit_list(folder):
 
 def audit_undo(st, folder, key):
     if not re.fullmatch(r"\d+", key):
-        raise ValueError("Historique invalide")
+        raise ValueError(ui_text("Invalid history", "Historique invalide"))
     path = os.path.join(folder, key + ".json")
     with open(path, encoding="utf-8") as f:
         item = json.load(f)
     if item["state"] not in ("done", "restoring"):
-        raise ValueError("Annulation indisponible")
+        raise ValueError(ui_text("Undo unavailable", "Annulation indisponible"))
     old = item["old"]
     if item["action"] == "edit":
         if audit_digest(audit_group(st, old["id"])) != item["after"]:
-            raise ValueError("Fiche modifiée depuis la correction. Annulation bloquée.")
+            raise ValueError(ui_text("Record changed since correction. Undo blocked.", "Fiche modifiée depuis la correction. Annulation bloquée."))
         patch = {k: audit_fields(old)[k] for k in item["patch"]}
         st.q("mutation($i:GroupUpdateInput!){groupUpdate(input:$i){id}}", {"i": dict(patch, id=old["id"])})
     else:
         keep = audit_group(st, item["keep"]["id"])
         if keep["members"] != old["members"]:
-            raise ValueError("La composition du groupe conservé a changé.")
+            raise ValueError(ui_text("Membership of the retained group has changed.", "La composition du groupe conservé a changé."))
         if not item.get("restored"):
             data = {k: old[k] for k in ("aliases", "duration", "rating100", "director", "synopsis") if old.get(k) is not None}
             data.update(audit_fields(old))
@@ -1892,7 +2506,7 @@ def audit_undo(st, folder, key):
             st.q("mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}",
                  {"i": {"id": sid, "groups": with_group(scene["groups"], gid, n)}})
         if audit_group(st, gid)["members"] != old["members"]:
-            raise ValueError("Restauration incomplète. Vérifier la fiche restaurée.")
+            raise ValueError(ui_text("Incomplete restore. Check the restored group.", "Restauration incomplète. Vérifier la fiche restaurée."))
     item["state"] = "undone"
     audit_store(path, item)
     return {"ok": True, "restored": item.get("restored")}
@@ -1912,7 +2526,7 @@ def audit_operation(st, cmd):
             return {"token": digest, "name": old["name"], "before": audit_fields(old),
                     "patch": plan.get("patch"), "count": len(old["members"])}
         if digest != cmd["token"]:
-            raise ValueError("Les données ont changé depuis l’aperçu. Recommencer.")
+            raise ValueError(ui_text("Data changed since preview. Try again.", "Les données ont changé depuis l’aperçu. Recommencer."))
         os.makedirs(folder, mode=0o700, exist_ok=True)
         key = str(int(time.time() * 1000000))
         path = os.path.join(folder, key + ".json")
@@ -1920,7 +2534,7 @@ def audit_operation(st, cmd):
         audit_store(path, plan)
         if plan["action"] == "merge":
             if not st.q("mutation($i:GroupDestroyInput!){groupDestroy(input:$i)}", {"i": {"id": old["id"]}})["groupDestroy"]:
-                raise ValueError("Fusion non confirmée par Stash.")
+                raise ValueError(ui_text("Stash did not confirm the merge.", "Fusion non confirmée par Stash."))
         else:
             st.q("mutation($i:GroupUpdateInput!){groupUpdate(input:$i){id}}", {"i": dict(plan["patch"], id=old["id"])})
             plan["after"] = audit_digest(audit_group(st, old["id"]))
@@ -1964,19 +2578,79 @@ class MovieLock:
         self.f.close()
 
 
+def edition_details(job, look, links, parked=None):
+    sc, mv = look.get("scraped"), look.get("movie")
+    result = merge_details(job["cand"].get("title"), links, sc, mv, parked)
+    studio = (sc or {}).get("studio") or {}
+    if studio.get("name") and not studio.get("stored_id") and lc(studio["name"]) != lc((mv or {}).get("studio")):
+        result["studio_id"] = None
+    fields = job.get("fields") or {}
+    if not fields:
+        return result
+    extra = job.get("supplement") or {}
+    sources = {"scraped": merge_details("", [], sc, None),
+               "movie": merge_details("", [], None, mv),
+               "extra": merge_details("", [], extra.get("scraped"), extra.get("movie"))}
+    for key, source in fields.items():
+        if key not in ("name", "date", "studio_name", "duration", "director", "synopsis", "front_image", "back_image"):
+            raise ValueError(ui_text("Field not allowed", "Champ non autorisé"))
+        value = sources.get(source, {}).get(key)
+        if not value:
+            raise ValueError(ui_text("Selected value unavailable: ", "Valeur sélectionnée indisponible : ") + key)
+        result[key] = value
+        if key == "studio_name":
+            result["studio_id"] = sources[source]["studio_id"]
+    return result
+
+
+def restore_extra_art(st, job):
+    extra = job.get("supplement") or {}
+    sc = extra.get("scraped") or {}
+    sides = [key for key in ("front_image", "back_image")
+             if (job.get("fields") or {}).get(key) == "extra" and sc.get(key) == "1"]
+    if not sides:
+        return job
+    url = extra.get("url") or ""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").removeprefix("www.")
+    if (parsed.scheme not in ("https", "http") or host not in
+            ("adultdvdmarketplace.com", "adultfilmdatabase.com", "iafd.com", "data18.com", "adultempire.com", "adultdvdempire.com")
+            or not movie_key_of(url) or not st.scraper_for(url)):
+        raise ValueError(ui_text("Unrecognized cover source", "Source de jaquette non reconnue"))
+    fresh = st.scrape_group(url) or {}
+    if fresh.get("name") != sc.get("name"):
+        raise ValueError(ui_text("Edition changed. Compare again.", "Édition modifiée, relancer la comparaison"))
+    return dict(job, supplement=dict(extra, scraped=dict(sc, **{k: fresh.get(k) for k in sides})))
+
+
 def movie_guard(st, job, look):
     """Read fresh memberships and resolved keys before any studio/group write.
     Never silently redirect a stale job to another group."""
     cand = job["cand"]
     ids = [str(x["id"]) for x in cand["scenes"]]
     if not ids:
-        return "Aucune scène à rattacher."
+        return ui_text("No scenes to link.", "Aucune scène à rattacher.")
     fresh = st.scenes(ids)
     if set(fresh) != set(ids):
-        return "Liste de scènes modifiée. Relire la bibliothèque."
+        return ui_text("Scene list changed. Reload the library.", "Liste de scènes modifiée. Relire la bibliothèque.")
     groups = st.q("{findGroups(filter:{per_page:-1}){groups{id name urls}}}")["findGroups"]["groups"]
     links = links_of(cand, cand.get("pick") or look.get("pick"))
-    d = merge_details(cand.get("title"), links, look.get("scraped"), look.get("movie"))
+    d = edition_details(job, look, links)
+    # A title page on IAFD can describe a single streaming release.
+    # Check the live scene, not only the cached discovery result.
+    if len(fresh) == 1 and not job.get("group_id"):
+        if (look.get("movie") or {}).get("sceneSource"):
+            return ui_text("A single scene record cannot establish a movie.", "Une fiche de scène seule ne suffit pas pour créer un film.")
+        scene = next(iter(fresh.values()))
+        urls = scene.get("urls") or []
+        web = any(re.match(r"^https?://(?:www\.)?(?:theporndb\.net|data18\.com)/scenes?/", u, re.I) for u in urls)
+        film = any((movie_key_of(u) or {}).get("src") in {"adm", "ade", "afdb", "tpdb", "data18"}
+                   for u in urls + d["urls"])
+        if web and not film:
+            movie = look.get("movie") or {}
+            matched = len(movie.get("scenes") or []) > 1 and tpdb_index_of(scene, None, movie)
+            if not matched:
+                return ui_text("Web scene · confirm movie. Check related movies before creating this group.", "Scène web · film à confirmer. Vérifier les films associés avant de créer le groupe.")
     keys = movie_keys(d["urls"])
     names = {norm(n) for n in (cand.get("title"), d.get("name")) if norm(n)}
     linked = [g for g in groups if movie_keys(g["urls"]) & keys]
@@ -1984,25 +2658,25 @@ def movie_guard(st, job, look):
     target = str(job.get("group_id") or "")
     shared = shared_movie(list(fresh.values()), groups)
     if shared:
-        return "Scènes déjà regroupées (#%s). Vérifier dans Audit & Repair." % shared["id"]
+        return ui_text("Scenes already grouped (#%s). Check Audit.", "Scènes déjà regroupées (#%s). Vérifier dans Audit & Repair.") % shared["id"]
     if not target:
         existing = linked or named
         if existing:
-            return "Film existant (#%s). Relire puis vérifier dans Audit & Repair." % existing[0]["id"]
+            return ui_text("Existing movie (#%s). Reload and check Audit.", "Film existant (#%s). Relire puis vérifier dans Audit & Repair.") % existing[0]["id"]
         # A partial overlap with a movie is not permission to make another.
         if any(shared_movie([row], groups) for row in fresh.values()):
-            return "Certaines scènes appartiennent déjà à un film. Vérifier les groupes."
+            return ui_text("Some scenes already belong to a movie. Check the groups.", "Certaines scènes appartiennent déjà à un film. Vérifier les groupes.")
     else:
         g = next((x for x in groups if str(x["id"]) == target), None)
         if not g or any(str(x["id"]) != target for x in linked + named):
-            return "Correspondance ambiguë ou périmée. Vérifier dans Audit & Repair."
+            return ui_text("Ambiguous or outdated match. Check Audit.", "Correspondance ambiguë ou périmée. Vérifier dans Audit & Repair.")
         if keys and movie_keys(g["urls"]) and not (keys & movie_keys(g["urls"])):
-            return "Liens de films différents. Vérifier les éditions."
+            return ui_text("Different movie links. Check editions.", "Liens de films différents. Vérifier les éditions.")
         if not keys and norm(g["name"]) not in names:
-            return "Le titre a changé. Relire la bibliothèque."
+            return ui_text("Title changed. Reload the library.", "Le titre a changé. Relire la bibliothèque.")
         for row in fresh.values():
             if not any(str(x["group"]["id"]) == target for x in row.get("groups") or []) and shared_movie([row], groups):
-                return "Une scène à ajouter est déjà liée à un autre film."
+                return ui_text("A selected scene is already linked to another movie.", "Une scène à ajouter est déjà liée à un autre film.")
     return None
 
 
@@ -2036,20 +2710,37 @@ def apply_movie(st, job, opts, batch_id):
         l = next((x for x in sorted(links, key=lambda l: SRC_ORDER.index(l["src"]) if l["src"] in SRC_ORDER else 9)
                   if x["src"] != "tpdb" and st.scraper_for(x["url"])), None)
         try:
-            scraped = (st.scrape_group(l["url"]) if l else None) or scraped
+            refreshed = (st.scrape_group(l["url"]) if l else None) or {}
+            if refreshed.get("name") == scraped.get("name"):
+                scraped = dict(scraped, **{k: refreshed.get(k) for k in ("front_image", "back_image") if scraped.get(k) == "1"})
         except Exception:
             pass
         for k in ("front_image", "back_image"):
             if scraped.get(k) == "1":
                 scraped[k] = ""
     movie = r.get("movie")
-    d = merge_details(cand.get("title"), links, scraped, movie, st.parked())
-    # a studio the scraper named but did not match: Stash may know it by an
-    # alias; or, when the user asked, it is made (and undo removes it)
-    if not d["studio_id"] and d["studio_name"]:
-        d["studio_id"] = st.find_one("studio", d["studio_name"])
-        if not d["studio_id"] and opts.get("makeStudios"):
-            sid = str(st.q("mutation ($i: StudioCreateInput!) { studioCreate(input: $i) { id } }", {"i": {"name": d["studio_name"]}})["studioCreate"]["id"])
+    job = restore_extra_art(st, job)
+    d = edition_details(job, dict(r, scraped=scraped), links, st.parked())
+    if any(d.get(k) == "1" for k in ("front_image", "back_image")):
+        raise ValueError(ui_text("Cover unavailable. Search again.", "Jaquette indisponible, relancer la recherche"))
+    studio_pending = False
+    if d["studio_name"]:
+        # Recheck stale lookup results under the movie write lock.
+        st.cache.pop("studio_index",None)
+        hits = studio_index(st).get(studio_key(d["studio_name"]),{})
+        if hits or not d["studio_id"]:
+            d["studio_id"] = next(iter(hits)) if len(hits)==1 else None
+        elif str(d["studio_id"]) not in {sid for values in studio_index(st).values() for sid in values}:
+            d["studio_id"] = None
+        create = None
+        if not d["studio_id"] and opts.get("makeStudios") and not (movie or {}).get("sceneSource"):
+            current = st.group(job["group_id"]) if job.get("group_id") else None
+            if not job.get("group_id") or (current and not current.get("studio")):
+                d["studio_id"],create = verified_studio(st,d["studio_name"])
+                studio_pending = not d["studio_id"] and not create
+        if create:
+            sid = str(st.q("mutation ($i: StudioCreateInput!) { studioCreate(input: $i) { id } }", {"i": create})["studioCreate"]["id"])
+            st.cache.pop("studio_index",None)
             # 1.10.0 (audit 2026-12-10, D7): a studio History could not take in is deleted again
             log_into(st, batch_id, lambda b: dict(b, studios=(b.get("studios") or []) + [sid]),
                      undo=lambda: st.q("mutation ($i: StudioDestroyInput!) { studioDestroy(input: $i) }", {"i": {"id": sid}}))
@@ -2091,6 +2782,8 @@ def apply_movie(st, job, opts, batch_id):
         gstudio = None
     endpoint = st.setup()["endpoint"]
     ups, log, scraped_n, notes = [], [], 0, []
+    if studio_pending:
+        notes.append(ui_text("Studio left for review · ", "Studio à vérifier · ")+d["studio_name"])
     if d.get("parked_tags"):
         notes.append(parked_note(len(d["parked_tags"])))
     for x in cand["scenes"]:
@@ -2111,20 +2804,23 @@ def apply_movie(st, job, opts, batch_id):
             want = cur.get("scene_index") if cur and cur.get("scene_index") else known
             if not cur or (cur.get("scene_index") is None and known):
                 up["groups"] = with_group(s.get("groups"), gid, known)
-        if opts.get("fillScenes", True):
+        if opts.get("fillScenes", True) and not (movie or {}).get("sceneSource"):
             up.update(scene_fill(s, d, gstudio))
         if opts.get("movieTags") and d.get("tag_ids"):
             have = [str(t["id"]) for t in s.get("tags") or []]
             more = [t for t in d["tag_ids"] if t not in have]
             if more:
                 up["tag_ids"] = have + more
-        if opts.get("scrapeScenes") and movie and movie.get("scenes") and want and want <= len(movie["scenes"]):
+        if opts.get("scrapeScenes") and movie and movie.get("scenes"):
             try:
-                tsc = tpdb_scene_details(st, movie["scenes"][want - 1])
+                target = scrape_target(s, movie)
+                if not target:
+                    raise ValueError(ui_text("Check TPDB identity. Scene metadata skipped.", "Identité TPDB à vérifier. Métadonnées de scène ignorées."))
+                tsc = tpdb_scene_details(st, target)
                 tids = [i for i in (st.find_one("tag", n) for n in tsc["tags"]) if i]
                 res = {"performer_ids": [i for i in (st.find_one("performer", n) for n in tsc["performers"]) if i],
                        "tag_ids": [i for i in tids if i not in st.parked()],
-                       "studio_id": st.find_one("studio", tsc["studio"]) if tsc["studio"] else None}
+                       "studio_id": studio_ref(st, tsc["studio"])[0] if tsc["studio"] else None}
                 merged = dict(s)
                 if "tag_ids" in up:          # the movie's tags were added above
                     merged["tags"] = [{"id": t} for t in up["tag_ids"]]
@@ -2318,7 +3014,7 @@ SCAN_FINDERS = [
     {"title": {"value": "(?i)(scene|sc|szene|escena)[ ._#-]*0*[0-9]{1,2}([^0-9]|$)", "modifier": "MATCHES_REGEX"}},
     {"duration": {"value": FULL_SEC, "modifier": "GREATER_THAN"}},
 ]
-SCAN_SCENE = """id title date director studio { id name } urls files { basename duration } groups { group { id name } scene_index }
+SCAN_SCENE = """id title date director studio { id name } urls files { basename duration path } groups { group { id name } scene_index }
     stash_ids { endpoint stash_id } performers { name }"""
 SCAN_TASK = "Scan for movies"
 
@@ -2457,7 +3153,7 @@ def cand_payload(c, pick=None):
         return {"id": x["id"], "n": x["n"], "urls": s.get("urls") or [], "stash_ids": s.get("stash_ids") or [],
                 "studio": {"name": s["studio"]["name"]} if s.get("studio") else None, "date": s.get("date") or "",
                 "performers": [{"name": p.get("name")} for p in s.get("performers") or []],
-                "files": [{"duration": f.get("duration"), "basename": f.get("basename")} for f in s.get("files") or []]}
+                "files": [{"duration": f.get("duration"), "basename": f.get("basename"), "folder":parent_name(f)} for f in s.get("files") or []]}
     g = c.get("group")
     return {"key": c["key"], "title": c["title"], "links": c["links"], "pick": pick or None,
             "group": {"studio": {"name": g["studio"]["name"]} if g.get("studio") else None} if g else None,
@@ -2637,16 +3333,51 @@ def read_input():
     return json.loads(raw or "{}")
 
 
+def splitter_path():
+    from pathlib import Path
+    here = Path(__file__).resolve()
+    # The catalog installer adds a source directory above the package.
+    base = next((p.parent for p in here.parents if p.name == "plugins"), here.parents[3])
+    return base / "mediaindexer" / "toolkit.py"
+
+
+def media_indexer(args):
+    """Optional Movie Splitter installation alongside the plugins directory."""
+    import subprocess
+    bridge=splitter_path()
+    if not bridge.is_file():
+        return {"reviews":{}, "available":False}
+    data=json.dumps({k:args.get(k) for k in ("action","scene","request")}).encode()
+    if len(data)>300000:
+        raise ValueError("Review too large")
+    run=subprocess.run([sys.executable,"-I","-B",str(bridge)],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=165)
+    if run.returncode or len(run.stdout)>4000000:
+        raise ValueError("MediaIndexer unavailable")
+    return json.loads(run.stdout)
+
+
+# Each Stash operation runs in its own plugin process.
+_UI_LANGUAGE = "en"
+
+
+def ui_text(en, fr):
+    return fr if _UI_LANGUAGE == "fr" else en
+
+
 def main():
+    global _UI_LANGUAGE
     try:
         inp = read_input()
     except Exception:
         inp = {}
     args = inp.get("args") or {}
+    _UI_LANGUAGE = args.get("uiLanguage", "en")
     mode = args.get("mode")
     try:
         if mode == "ping":
-            out, err = {"ok": True, "python": sys.version.split()[0], "version": PLUGIN_VERSION}, None
+            out, err = {"ok": True, "python": sys.version.split()[0], "version": PLUGIN_VERSION, "splitter":splitter_path().is_file()}, None
+        elif mode == "mediaIndexer":
+            out, err = media_indexer(args), None
         elif mode == "tpdb":
             out, err = tpdb(args.get("path"), args.get("key"))
         elif mode == "aesearch":
@@ -2657,6 +3388,14 @@ def main():
             out, err = {"movies": r["scenes"], "next": r["next"], "more": r["more"], "v": CACHE_V}, None
         elif mode == "auditRepair":
             out, err = audit_operation(Stash(inp.get("server_connection")), json.loads(args["command"])), None
+        elif mode == "checkAssociations":
+            out, err = check_associations(Stash(inp.get("server_connection")), json.loads(args["command"])), None
+        elif mode == "reconcile":
+            out, err = reconcile(Stash(inp.get("server_connection")), json.loads(args["command"])), None
+        elif mode == "sceneCatalog":
+            st = Stash(inp.get("server_connection"))
+            sid = str(args["scene"])
+            out, err = scene_catalog(st, st.scenes([sid])[sid]), None
         elif mode == "editionReview":
             st = Stash(inp.get("server_connection"))
             out, err = cast_preview(st, review_edition(st, args)), None

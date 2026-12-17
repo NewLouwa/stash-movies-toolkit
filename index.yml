@@ -2,12 +2,12 @@
   {
     "id": "Movies",
     "name": "Movies Toolkit",
-    "version": "1.15.0",
-    "path": "Movies-01687f8a300a.zip",
-    "date": "2026-12-16 19:42:34",
-    "sha256": "4716033b8a699dd9c30b81f335ef2c34ce45dec199c3dce567a14352ff6f9dfb",
+    "version": "1.24.0",
+    "path": "Movies-377ee764a0a6.zip",
+    "date": "2026-12-17 14:59:04",
+    "sha256": "98abd77f3cd50e85bf60dd531f4994c3209a8b2db1f0d5a579a630b6791840dd",
     "metadata": {
-      "description": "Movies Toolkit build 01687f8a300a"
+      "description": "Identify films and scenes, compare editions, verify credits and repair groups. English and French."
     }
   }
 ]

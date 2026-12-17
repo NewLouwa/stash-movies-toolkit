@@ -1,0 +1,25 @@
+name: Publish release
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: ./.github/workflows/tests.yml
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag and publish catalog assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/check_release.py "$GITHUB_REF_NAME"
+          file=$(python3 -c 'import json; print(json.load(open("index.yml"))[0]["path"])')
+          gh release create "$GITHUB_REF_NAME" "$file" index.yml --verify-tag --title "Movies Toolkit $GITHUB_REF_NAME" --notes-file CHANGELOG.md

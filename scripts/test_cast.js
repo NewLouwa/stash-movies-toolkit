@@ -27,8 +27,8 @@ async function gql(query, args) {
 const memory = new Map();
 const localStorage = {getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const window = {confirm:()=>confirm,alert:s=>errors.push(s)};
-const run = new Function("gql","localStorage","window","S","render","pick",
-  logic+"\nchooseCast=pick; return castAction;")(gql,localStorage,window,{},()=>{},async()=>picked);
+const run = new Function('uiText',"gql","localStorage","window","S","render","pick",
+  logic+"\nchooseCast=pick; return castAction;")((en,fr)=>fr,gql,localStorage,window,{},()=>{},async()=>picked);
 const c = {scenes:[{id:"1",scene:{}}]};
 const known = {name:"Candidate",local:"2"};
 const fresh = {name:"New",gender:"FEMALE",remote_site_id:"remote",endpoint:"https://example.test/graphql"};

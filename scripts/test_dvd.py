@@ -64,7 +64,11 @@ class CatalogTests(unittest.TestCase):
         st = M["Stash"]({})
         st._cfg = {"key": None, "scrapers": [], "stashdb": "https://stashdb.org/graphql"}
         st.find_one = lambda kind, name: "11"
-        st.q = lambda doc, variables: {"scrapeSingleScene": [{"title": "Other Movie Scene 5"}]}
+        def query(doc, variables=None):
+            if "findStudios" in doc:
+                return {"findStudios":{"studios":[{"id":"11","name":"Studio","aliases":[],"stash_ids":[]}]}}
+            return {"scrapeSingleScene": [{"title": "Other Movie Scene 5"}]}
+        st.q = query
         def page(url):
             if url == URL:
                 return ('<meta property="og:url" content="' + URL + '">'

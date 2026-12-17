@@ -22,10 +22,14 @@
   window.__MoviesLoaded = true;
 
   const PLUGIN_ID = "Movies";
+  // Only authored interface text goes through this helper. Never rewrite library data.
+  let uiLanguage = "en";
+  try { if (localStorage.getItem("movies.ui.language") === "fr") uiLanguage = "fr"; } catch (_) {}
+  function uiText(en, fr) { return uiLanguage === "fr" ? fr : en; }
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "1.15.0";
+  const PLUGIN_VERSION = "1.24.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -359,7 +363,7 @@
   const LOG_MAX = 40;                  // undo batches kept in the plugin config
   const FULL_SEC = 70 * 60;            // a file this long is a whole movie (or several scenes)
   const LOOK_DAYS = 30;                // a looked-up movie is reused this long
-  const CACHE_V = 4;
+  const CACHE_V = 5;
   const CHAPTER_TAG = "[Chapter]";     // 1.0 kept chapters as markers with this tag; read only to move them
   const CHAPTER_FIELD = "chapters";    // the scene custom field chapters live in since 1.1.0
   const TPDB_API = "https://api.theporndb.net";
@@ -368,7 +372,7 @@
 
   const lc = (s) => String(s ?? "").trim().toLowerCase();
   const norm = (s) => lc(s).replace(/&/g, "and").replace(/[^a-z0-9]+/g, "");
-  const SRC_NAME = { adm: "Adult DVD Marketplace", afdb: "Adult Film Database", stashdb: "StashDB", ade: "Adult Empire", data18: "data18", iafd: "IAFD", tpdb: "ThePornDB", name: "file names" };
+  const SRC_NAME = { get tpdb_scene(){return uiText("TPDB · Scene entry", "TPDB · Fiche de scène")}, adm: "Adult DVD Marketplace", afdb: "Adult Film Database", stashdb: "StashDB", ade: "Adult Empire", data18: "data18", iafd: "IAFD", tpdb: "ThePornDB", name: "file names" };
   // a group scraper is preferred in this order: richest covers and details first
   const SRC_ORDER = ["adm", "afdb", "ade", "data18", "iafd", "tpdb"];
 
@@ -899,7 +903,7 @@
   // 1.8.0 (audit 2026-11-10): the tab stays in the address (it was stripped
   // after use) and a click on a tab writes it there (tabUrl), so a reload or
   // a copied link opens the same tab.
-  const TAB_NAMES = ["find", "folder", "movies", "chapters", "audit", "history", "sources"];
+  const TAB_NAMES = ["find", "folder", "movies", "full", "chapters", "audit", "history", "sources"];
   function tabFromUrl(search) {
     const q = new URLSearchParams(search || "");
     const t = q.get("tab");
@@ -989,6 +993,8 @@
   // Labels only: Stash's own text, so "Sub-Groups" and the like stay.
   function movieLabel(text) {
     const t = String(text);
+    if (/^\s*Groupes\s*$/.test(t)) return t.replace("Groupes","Films");
+    if (/^\s*Groupe\s*$/.test(t)) return t.replace("Groupe","Film");
     if (/^\s*Groups\s*$/.test(t)) return t.replace("Groups", "Movies");
     if (/^\s*Group\s*$/.test(t)) return t.replace("Group", "Movie");
     return null;
@@ -1056,7 +1062,7 @@
       scenes: c.scenes.map((x) => ({ id: x.id, n: x.n, urls: x.scene.urls || [], stash_ids: x.scene.stash_ids || [],
         studio: x.scene.studio ? { name: x.scene.studio.name } : null, date: x.scene.date || "",
         performers: (x.scene.performers || []).map((p) => ({ name: p.name })),
-        files: (x.scene.files || []).map((f) => ({ duration: f.duration, basename: f.basename })) })) };
+        files: (x.scene.files || []).map((f) => ({ duration: f.duration, basename: f.basename, folder:(f.path||"").split(/[\\/]/).at(-2)||"" })) })) };
   }
   // Which movies a scan takes: Scan (and the hub's scan) the ones not
   // scanned yet (pileList("todo")), Scan again every one Find lists.
@@ -1261,7 +1267,7 @@
       visible, statusFor, candPayloadOf, scanList, scanPlanOf,
       tabUrl, TAB_NAMES, foundScenes, batchWords, armReady, ARM_MS, ARM_MIN_MS, nameCacheOf, NAME_TTL,
       fold, groupOf, groupScenes, folderHit, normDir, folderList, folderScenes, folderTitle, leadNumber, folderCands, folderCounts,
-      pollRetryMs, partHere, labelMuts,
+      pollRetryMs, partHere, labelMuts, fullRow,
       // 1.10.0 (audit 2026-12-10, T1): the real Undo, chapter saves and placing, run against a stub Stash
       undo, saveChapters, flushChapterLog, loadChapters, readFolders, renameLabels, chaptersTick, placeChapters, ensureStrip, spot, spotGone,
       get CH() { return CH; }, get S() { return S; }, get noFindFolders() { return noFindFolders; }, get labelObs() { return labelObs; },
@@ -1278,7 +1284,7 @@
     return RT.gql(query, variables);
   }
 
-  const SCENE_FIELDS = `id title date director studio { id name } urls files { basename duration } groups { group { id name } scene_index }
+  const SCENE_FIELDS = `id title date director studio { id name } urls files { basename duration path } groups { group { id name } scene_index }
     stash_ids { endpoint stash_id } performers { name }`;
   // Only the scenes that can belong to a movie: a movie link, "Scene N" in
   // the name, or a whole-movie length. Several small reads, not all 20,000.
@@ -1387,7 +1393,7 @@
   }
   async function serverOp(mode, args) {
     try {
-      const d = await gql(`mutation ($a: Map) { runPluginOperation(plugin_id: "${PLUGIN_ID}", args: $a) }`, { a: { mode, ...(args || {}) } });
+      const d = await gql(`mutation ($a: Map) { runPluginOperation(plugin_id: "${PLUGIN_ID}", args: $a) }`, { a: { mode, uiLanguage, ...(args || {}) } });
       return d ? d.runPluginOperation : null;
     } catch (e) { throw new Error(serverMessage(e)); }
   }
@@ -1726,7 +1732,7 @@
   // that plugin is installed (MAINTENANCE §4.24).
   async function readOwnConfig() {
     const plugins = (await gql(`{ configuration { plugins(include: ["${PLUGIN_ID}"]) } }`))?.configuration?.plugins;
-    if (!plugins || typeof plugins !== "object") throw new Error("could not read the plugin config");
+    if (!plugins || typeof plugins !== "object") throw new Error(uiText("could not read the plugin config","lecture de la configuration impossible"));
     return plugins[PLUGIN_ID] || {};
   }
   async function writeOwnConfig(next) {
@@ -1740,15 +1746,15 @@
   // 1.9.4 (plan 2026-12-05, one Settings tab in every toolkit): the .yml's settings as cards at the top of the
   // Settings tab (key `sources`), saved at once through the same read-change-write, every other key kept. The
   // ThePornDB key is a secret box: the saved key is never put on the page, an empty box keeps it.
-  const SETTINGS = suiteSettings({
+  const buildSettings = () => suiteSettings({
     id: PLUGIN_ID, name: "Movies Toolkit",
     groups: [
       { title: "ThePornDB", icon: "key", c: "cy", items: [
-        { k: "tpdbKey", type: "text", secret: true, label: "ThePornDB API key", ph: "Paste your key from theporndb.net",
-          hint: "Only needed when ThePornDB is not one of your stash-boxes (that key is used first). Blank: Scenes Toolkit's key, when it has one" }] },
-      { title: "Groups and chapters", icon: "eye", c: "or", items: [
-        { k: "keepGroupsName", inv: true, label: "Call Groups “Movies”", hint: "Off keeps Stash's name Groups. Takes effect on the next page load" },
-        { k: "disableChapterKey", inv: true, label: "C adds a chapter while watching", hint: "Shift+C removes one. Off turns both keys off" }] }],
+        { k: "tpdbKey", type: "text", secret: true, label: uiText("ThePornDB API key", "Clé API ThePornDB"), ph: uiText("Paste your key from theporndb.net", "Colle la clé de theporndb.net"),
+          hint: uiText("Only needed when ThePornDB is not one of your stash-boxes (that key is used first). Blank: Scenes Toolkit's key, when it has one", "La clé Stash-box de ThePornDB est prioritaire. Si le champ est vide, la clé de Scenes Toolkit est utilisée si disponible.") }] },
+      { title: uiText("Groups and chapters", "Groupes et chapitres"), icon: "eye", c: "or", items: [
+        { k: "keepGroupsName", inv: true, label: uiText("Show “Movies” instead of “Groups”", "Afficher « Films » à la place de « Groupes »"), hint: uiText("Turn this off to restore the original label on reload.", "Désactive ce réglage pour retrouver le nom d’origine au rechargement.") },
+        { k: "disableChapterKey", inv: true, label: uiText("C adds a chapter while watching", "C ajoute un chapitre pendant la lecture"), hint: uiText("Shift+C removes one. Off turns both keys off", "Maj+C en retire un. Désactiver coupe les deux raccourcis.") }] }],
     read: () => SD.read(),
     update: (fn) => updateConfig(fn),
     toast: (t, k) => showToast(t, k),
@@ -1807,6 +1813,7 @@
 
   // ═══ State ═════════════════════════════════════════════════════════════════
 
+  let SETTINGS = buildSettings();
   const PREF_KEY = "moviesPrefs";
   const prefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || "{}"); } catch (_) { return {}; } };
   const setPref = (k, v) => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ ...prefs(), [k]: v })); } catch (_) {} };
@@ -1930,9 +1937,25 @@
     return took;
   }
   // Is the server part there (Python on the Stash server)? Asked once.
+  const setupFlag="movies.setup.dismissed.v1";
+  let setupClosed=false;
+  try { setupClosed=localStorage.getItem(setupFlag)==="1"; } catch {}
+  function firstRun() {
+    const sv=S.server;
+    if(!sv?.checked || (sv.ok && setupClosed && S.tab!=="sources")) return "";
+    const splitter=sv.splitter?uiText("installed","installé"):uiText("optional · not detected","facultatif · non détecté");
+    const providers=S.setup?sources().filter(x=>x.k!=="server" && x.ok).map(x=>esc(x.name)).join(" · "):"";
+    return `<section class="mv-card" data-mv-check role="status">
+      <div class="mv-ch"><b>${sv.ok?uiText("Ready to use","Prêt à utiliser"):uiText("Check the server","Vérifier le serveur")}</b><span class="mv-grow"></span>
+      ${S.tab!=="sources"?`<button class="mv-link" data-tab="sources">${uiText("Configure sources","Configurer les sources")}</button>${sv.ok?`<button class="mv-btn mv-sm" data-act="setup-done">${uiText("Got it","Compris")}</button>`:""}`:""}</div>
+      ${sv.ok?`<div>Stash · Movies Toolkit ${esc(sv.version)} · Python ${esc(sv.python||"3")} · Movie Splitter (${splitter})</div>
+      <small>${uiText("Configured or built in","Configuré ou intégré")} · ${providers || "Adult DVD Marketplace"}</small>`:
+      uiText("Install Python 3 as python on the Stash server, reload plugins and refresh this page.","Installe Python 3 sous le nom python sur le serveur Stash, recharge les plugins et actualise cette page.")}</section>`;
+  }
+
   async function checkServer() {
     if (S.server && S.server.ok) return;
-    try { const r = await serverOp("ping", {}); S.server = { ok: !!(r && r.ok), checked: true, err: r && r.ok ? "" : "no answer", version: (r && r.version) || "" }; }
+    try { const r = await serverOp("ping", {}); S.server = { ok: !!(r && r.ok), checked: true, err: r && r.ok ? "" : "no answer", version: (r && r.version) || "", python:r?.python, splitter:!!r?.splitter }; }
     catch (e) { S.server = { ok: false, checked: true, err: e.message }; }
     render();
   }
@@ -2004,7 +2027,9 @@
   const TASK_NAME = "Run";
   function jobFor(c, kind) {
     const r = S.look.get(c.key);
-    return { cand: candPayload(c), look: r && r.state === "ok" ? leanLook(r) : null,
+    const fields = r?.state==="ok" ? {...r.fields} : {};
+    const supplement = Object.values(fields).includes("extra") ? {url:r.extra.url,...leanLook(r.extra)} : null;
+    return { fields, supplement, cand: candPayload(c), look: r && r.state === "ok" ? leanLook(r) : null,
       order: kind === "make" && S.order.has(c.key) ? Object.fromEntries(S.order.get(c.key)) : null,
       group_id: c.group ? String(c.group.id) : null, renumber: kind === "make" };
   }
@@ -2342,7 +2367,11 @@
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmtN = (n) => (n ?? 0).toLocaleString();
-  const plural = (n, w, ws = `${w}s`) => `${fmtN(n)} ${n === 1 ? w : ws}`;
+  function plural(n,w,ws) {
+    const word = uiLanguage==="fr" ? ({scene:"scène",movie:"film",file:"fichier",tag:"étiquette",chapter:"chapitre",folder:"dossier","fichier de film complet":n===1?w:"fichiers de film complet"}[w]||w) : w==="groupe"?"group":w;
+    const many = w==="fichier de film complet" ? word : ws || word+"s";
+    return `${fmtN(n)} ${n===1?word:many}`;
+  }
   // The suite's one wording (RT.ago): "just now", "5 min ago", "3 h ago",
   // "yesterday", "4 days ago" (was "36 h ago" before 2026-11-03).
   function fmtAgo(at, now) {
@@ -2380,8 +2409,8 @@
   // 1.8.0 (audit 2026-11-10): Sources, last, as in the other toolkits
   // 1.9.0: By folder, beside Find (a forum request)
   // 1.9.4 (plan 2026-12-05): the last tab is Settings with the cog, as in Performers Toolkit (its key stays `sources`)
-  const TABS = [["find", "Find", "search", "bl"], ["folder", "By folder", "folder", "ye"], ["movies", "Your movies", "film", "or"], ["chapters", "Chapters", "flag", "gr"], ["audit", "Audit & Repair", "search", "gr"], ["history", "History", "undo", "pu"],
-    ["sources", "Settings", "cog", "gr"]];
+  const TABS = () => [["full",uiText("To do", "À traiter"),"film"],["find",uiText("Identify", "Identifier"),"search"],["movies",uiText("Complete", "Compléter"),"list"],
+    ["chapters",uiText("Chapters", "Chapitres"),"flag"],["audit","Audit","check"],["history",uiText("History", "Historique"),"undo"]];
 
   // Keyboard ownership (audit K3, 2026-11-03): while a sheet of /movies or
   // a chapter dot's menu is open the keys are this plugin's (RT.claimKeys),
@@ -2404,26 +2433,522 @@
     }
     try { renderNow(); } finally { syncKeys(); }
   }
+  // Full films use an independent, paged local inventory. Duration only suggests candidates.
+  const FI = {view:"new",minutes:70, rows:null, tags:[], selected:new Set(), busy:"", status:"", q:"", page:0, tag:"", plan:null, undo:null, reviews:{}};
+  function fullRow(s, reviews) {
+    const file=s.files[0]||{}, duration=Number(file.duration)||0;
+    const chapters=parseChapters(s.custom_fields).length;
+    const linked=s.groups.some(g=>g.group.duration && Math.abs(duration-g.group.duration)<Math.max(60,duration*.02));
+    const flagged=sceneNameOf(s);
+    const review=reviews[s.id],ids=new Set(s.scene_markers.map(m=>m.id));
+    const saved=Array.isArray(review?.saved)?review.saved.filter(id=>ids.has(id)):[];
+    const complete=review?.expected>0&&review?.split?.state==="done"&&review.split.count===review.expected;
+    const validated=review?.validated!=null&&saved.length===review.saved?.length?review.validated:new Set(saved).size;
+    const prepared=review?.expected>0&&!review.conflicts&&validated===review.expected;
+    const evidenceText=()=>{
+    const state=complete?uiText("Done · ", "Terminé · ")+review.split.count+uiText(" files organized", " fichiers classés"):
+      review?.split?.state==="queued"?uiText("Queued · Stash #", "En attente · Stash #")+review.split.job:
+      review?.split?.state==="running"?review.split.stage+" "+review.split.index+"/"+review.split.total:
+      review?.split?.state==="failed"?uiText("Split interrupted", "Découpage interrompu"):
+      prepared?uiText("Ready to split", "Prêt à découper"):review?.expected?uiText("Check split · ", "Découpage à vérifier · ")+validated+"/"+review.expected+uiText(" validated", " validées"):
+      review?.identifiedOnly?uiText("Metadata needed", "Métadonnées à compléter"):review?uiText("Check split", "Découpage à vérifier"):uiText("Needs identification", "À identifier");
+    const evidence=[state, linked?uiText("Group duration matches", "Durée du groupe concordante"):"",chapters?chapters+uiText(" chapters"," chapitres"):"",s.scene_markers.length?s.scene_markers.length+uiText(" markers"," marqueurs"):"",flagged?uiText("Numbered scene", "Scène numérotée"):"",s.files.length!==1?uiText("Multiple files", "Plusieurs fichiers"):""].filter(Boolean);
+    return evidence.join(" · ");
+    };
+    return {id:s.id,title:s.title||file.basename||uiText("Untitled", "Sans titre"),duration,eligible:s.files.length===1,
+      tags:s.tags.map(t=>t.id),stamp:s.updated_at,organized:s.organized,complete,stage:complete?"done":["queued","running"].includes(review?.split?.state)?"running":prepared?"prepared":review?"review":"identify",evidenceText,bucket:complete?"done":review?"active":"new",ready:!!review&&!review.identifiedOnly};
+  }
+  const FI_FIELDS="id updated_at organized title files { basename duration } groups { group { duration } } tags { id } custom_fields scene_markers { id }";
+  async function filmScan(){
+    FI.selected.clear();FI.rows=null;FI.page=0;FI.plan=null;FI.status="";
+    const reviews=await serverOp("mediaIndexer",{action:"index"}).catch(()=>null);
+    FI.splitter=!!reviews?.reviews && reviews.available!==false;
+    FI.reviews=reviews?.reviews || {};
+    const result=await gql("{findTags(filter:{per_page:-1,sort:\"name\"}){tags{id name aliases}}}");
+    FI.tags=result.findTags.tags;
+    const seen=new Map();
+    let total;
+    for(let p=1;;p++){
+      const data=(await gql(`query Inventory($page:Int!,$min:Int!){findScenes(filter:{page:$page,per_page:100,sort:"id",direction:ASC},scene_filter:{duration:{modifier:GREATER_THAN,value:$min}}){count scenes{${FI_FIELDS}}}}`,{page:p,min:FI.minutes*60-1})).findScenes;
+      if(total!==undefined&&data.count!==total)throw Error(uiText("Library changed. Scan again.", "Bibliothèque modifiée. Relance le scan."));
+      total=data.count;
+      for(const scene of data.scenes)seen.set(scene.id,fullRow(scene,FI.reviews));
+      FI.busy=uiText("Reading Stash · ", "Lecture de Stash · ")+seen.size+" / "+total;render();
+      if(seen.size===total)break;
+      if(!data.scenes.length||p*100>=total)throw Error(uiText("Incomplete results. Scan again.", "Lecture incomplète. Relance le scan."));
+    }
+    FI.rows=[...seen.values()].sort((a,b)=>Number(b.ready)-Number(a.ready)||b.duration-a.duration);
+    FI.status=()=>total+uiText(" entries read", " fiches lues");
+  }
+  function filmFiltered(){
+    return (FI.rows||[]).filter(r=>(FI.view==="all"||r.bucket===FI.view)&&(!FI.q||r.title.toLowerCase().includes(FI.q.toLowerCase()))&&(!FI.pending||!r.organized));
+  }
+  function filmTabs(){
+    return [["new",uiText("Needs identification", "À identifier")],["active",uiText("In progress", "En cours")],["done",uiText("Completed", "Terminés")],["all",uiText("All", "Tous")]].map(([key,label])=>{
+      const count=key==="all"?FI.rows.length:FI.rows.filter(r=>r.bucket===key).length;
+      return `<button class="mv-btn ${FI.view===key?"mv-pri":""}" aria-pressed="${FI.view===key}" data-fi="view" data-view="${key}">${label} (${count})</button>`
+    }).join("");
+  }
+  function reconcileFilms(){
+    const visible=new Set(filmFiltered().map(r=>r.id));
+    for(const id of FI.selected)if(!visible.has(id))FI.selected.delete(id);
+    FI.page=Math.min(FI.page,Math.max(0,Math.ceil(visible.size/30)-1));
+  }
+  function filmTarget(){
+    const name=FI.tag.trim().toLowerCase();
+    return FI.tags.filter(t=>[t.name,...(t.aliases||[])].some(n=>n.toLowerCase()===name));
+  }
+  function filmTable(){
+    const list=filmFiltered(), first=FI.page*30;
+    const rows=list.slice(first,first+30);
+    return `<div class="mv-line"><b>${list.length} ${uiText("results ·", "résultats ·")} ${FI.selected.size} ${uiText("selected overall", "sélectionnés au total")}</b><span class="mv-grow"></span>
+      <button class="mv-link" data-fi="all">${uiText("Select filtered results", "Sélectionner les résultats filtrés")}</button>
+      <button class="mv-link" data-fi="none">${uiText("Clear selection", "Effacer la sélection")}</button></div>
+      ${rows.map(r=>`<div class="mv-film-row"><input type="checkbox" aria-label="${uiText("Select", "Sélectionner")} ${esc(r.title)}" data-film="${esc(r.id)}" ${FI.selected.has(r.id)?"checked":""} ${r.eligible?"":"disabled"}>
+        <div><a href="/scenes/${esc(r.id)}"><b>${esc(r.title)}</b></a><div class="mv-muted"><span class="mv-evidence" data-stage="${r.stage}">${esc(r.evidenceText())}</span> · ${r.organized?uiText("Organized", "Organisé"):uiText("Unorganized", "Non organisé")}</div></div>
+        <span>${fmtTime(r.duration)}</span>
+        <div class="mv-line">${!FI.splitter?"":r.ready?`<button class="mv-btn mv-pri" data-fi="review" data-id="${esc(r.id)}">${r.stage==="done"?uiText("View", "Consulter"):r.stage==="running"?uiText("Track", "Suivre"):r.stage==="prepared"?uiText("Check split", "Vérifier le découpage"):uiText("Resume", "Reprendre")}</button><button class="mv-btn" data-fi="refresh" data-id="${esc(r.id)}">${uiText("Metadata", "Métadonnées")}</button>`:r.eligible?`<button class="mv-btn mv-pri" data-fi="prepare" data-id="${esc(r.id)}">${r.bucket==="active"?uiText("Finish splitting", "Compléter le découpage"):uiText("Identify", "Identifier")}</button>`:""}
+        <a class="mv-btn" href="/scenes/${esc(r.id)}?mvchapters=1" data-go="/scenes/${esc(r.id)}?mvchapters=1">${uiText("Chapters", "Chapitres")}</a></div></div>`).join("")}
+      <div class="mv-line"><button class="mv-btn" data-fi="prev" ${first?"":"disabled"}>${uiText("Previous", "Précédent")}</button>
+      <span>Page ${FI.page+1} / ${Math.max(1,Math.ceil(list.length/30))}</span>
+      <button class="mv-btn" data-fi="next" ${first+30>=list.length?"disabled":""}>${uiText("Next", "Suivant")}</button></div>`;
+  }
+  function renderFullFilms(){
+    const plan=FI.plan;
+    return `<div class="mv-card mv-films"><fieldset ${FI.busy?"disabled":""}><div class="mv-line mv-scan"><div class="mv-grow"><b>${uiText("Full movies", "Films complets")}</b><div class="mv-muted">${uiText("Find by duration without changing Stash.", "Repérage par durée sans modification de Stash.")}</div></div><label>${uiText("Minimum (min)", "Minimum (min)")} <input data-mi="minutes" type="number" min="1" max="1440" value="${FI.minutes}"></label>
+      <button class="mv-btn mv-pri" data-fi="scan">${FI.rows?uiText("Refresh", "Actualiser"):uiText("Scan library", "Analyser la bibliothèque")}</button></div>
+      <p class="mv-muted" role="status">${esc(FI.busy||(typeof FI.status==="function"?FI.status():FI.status))}</p>
+      ${FI.rows?`<div class="mv-line" role="group" aria-label="${uiText("Movie status", "État des films")}">${filmTabs()}</div><div class="mv-line"><input data-mi="q" type="search" placeholder="${uiText("Movie title", "Titre du film")}" aria-label="${uiText("Movie title", "Titre du film")}" value="${esc(FI.q)}">
+      <label><input type="checkbox" data-mi="pending" ${FI.pending?"checked":""}> ${uiText("Unorganized only", "Non organisés")}</label></div>
+      <div class="mv-line mv-batch" ${FI.selected.size||FI.undo?"":"hidden"}>
+      <input list="mv-film-tags" data-mi="tag" placeholder="${uiText("Existing Stash tag", "Étiquette Stash existante")}" aria-label="${uiText("Tag", "Étiquette")}" value="${esc(FI.tag)}">
+      <datalist id="mv-film-tags">${FI.tags.map(t=>`<option value="${esc(t.name)}"></option>`).join("")}</datalist>
+      <button class="mv-btn mv-pri" data-fi="preview">${uiText("Preview batch", "Prévisualiser le lot")}</button>
+      ${FI.undo?`<button class="mv-btn" data-fi="undo">${uiText("Preview undo for the last batch", "Préparer l’annulation du dernier lot")}</button>`:""}</div>
+      ${plan?`<section class="mv-card"><strong>${plan.remove?uiText("Removal", "Retrait"):uiText("Addition", "Ajout")} ${uiText("of “", "de «")} ${esc(plan.tag.name)} » · ${plan.rows.length} ${uiText("entries", "fiche(s)")}</strong>
+      <p>${uiText("Other tags and the Organized flag are preserved.", "Les autres étiquettes et le statut Organisé sont conservés.")}</p><ol style="max-height:12rem;overflow:auto">${plan.rows.map(r=>`<li>${esc(r.title)}</li>`).join("")}</ol>
+      <div class="mv-line"><button class="mv-btn" data-fi="cancel">${uiText("Cancel", "Annuler")}</button><button class="mv-btn mv-pri" data-fi="apply">${uiText("Confirm", "Confirmer")} ${plan.remove?uiText("removing", "le retrait"):uiText("adding", "l’ajout")} ${uiText("in Stash", "dans Stash")}</button></div></section>`:""}
+      <div data-film-list>${filmTable()}</div>`:`<div class="mv-start">
+        <b>${uiText("Find movies to process", "Repérer les films à traiter")}</b><p>${uiText("Choose a minimum duration and scan for reviews in progress and movies to identify. Completed splits are hidden by default.", "Choisis la durée minimale puis lance l’analyse pour retrouver les revues en cours et les films à identifier. Les films déjà découpés sont masqués par défaut.")}</p>
+        <button class="mv-link" data-tab="folder">${uiText("Search a folder", "Chercher dans un dossier")}</button> · <button class="mv-link" data-tab="find">${uiText("Identify scenes", "Identifier des scènes")}</button></div>`}</fieldset></div>`;
+  }
+  function filmInput(t){
+    if(FI.busy)return;
+    const field=t.dataset.mi;
+    if(t.dataset.film){if(t.checked)FI.selected.add(t.dataset.film);else FI.selected.delete(t.dataset.film);}
+    else if(field==="minutes"){FI.minutes=Math.min(1440,Math.max(1,Math.floor(+t.value||1)));FI.rows=null;FI.selected.clear();}
+    else if(field==="pending"){FI.pending=t.checked;FI.page=0;}
+    else if(field==="q"||field==="tag"){FI[field]=t.value;FI.page=0;}
+    else return;
+    const redraw=!!FI.plan;
+    FI.plan=null;
+    if(redraw){render();return}
+    const dest=pageEl.querySelector("[data-film-list]");
+    const batch=pageEl.querySelector(".mv-batch");if(batch)batch.hidden=!(FI.selected.size||FI.undo);
+    if(dest)dest.innerHTML=filmTable();
+  }
+  async function filmRead(ids){
+    const d=await gql(`query Selected($ids:[ID!]!){findScenes(ids:$ids,filter:{per_page:-1}){scenes{${FI_FIELDS}}}}`,{ids});
+    return new Map(d.findScenes.scenes.map(s=>[s.id,fullRow(s,FI.reviews)]));
+  }
+  async function filmApply(plan){
+    if(!plan||runActive()||S.busy)throw Error(uiText("Operation unavailable.", "Opération indisponible."));
+    const {rows,tag,remove}=plan;
+    const target=await gql("query Tag($id:ID!){findTag(id:$id){id name}}",{id:tag.id});
+    if(target.findTag?.name!==tag.name)throw Error(uiText("Tag changed. Scan again.", "Étiquette modifiée. Relance le scan."));
+    const done=[];
+    for(let start=0;start<rows.length;start+=40){
+      const chunk=rows.slice(start,start+40),ids=chunk.map(r=>r.id);
+      const before=await filmRead(ids);
+      if(chunk.some(r=>before.get(r.id)?.stamp!==r.stamp||before.get(r.id).tags.includes(tag.id)!==remove))throw Error(uiText("Entry changed. Scan again.", "Fiche modifiée. Relance le scan."));
+      const changed=await gql("mutation FilmTags($i:BulkSceneUpdateInput!){bulkSceneUpdate(input:$i){id}}",{i:{ids,tag_ids:{mode:remove?"REMOVE":"ADD",ids:[tag.id]}}});
+      const after=await filmRead(ids);
+      for(const r of chunk){
+        const a=after.get(r.id);
+        if(!a||!changed.bulkSceneUpdate.some(x=>x.id===r.id)||a.tags.includes(tag.id)===remove||before.get(r.id).tags.some(t=>t!==tag.id&&!a.tags.includes(t)))throw Error(uiText("Check the result in Stash.", "Résultat à vérifier dans Stash."));
+        done.push(a);
+        const cached=FI.rows.find(x=>x.id===a.id);if(cached)Object.assign(cached,a);
+      }
+      FI.undo=remove?(rows.length>done.length?{tag,rows:rows.slice(done.length),remove:true}:null):{tag,rows:done.slice(),remove:true};
+      FI.busy=done.length+" / "+rows.length+uiText(" verified", " vérifiés");render();
+    }
+    FI.selected.clear();FI.status=done.length+uiText(" updates verified.", " mise(s) à jour vérifiée(s).");
+  }
+  async function prepareFilm(id){
+    const info=await serverOp("mediaIndexer",{action:"inspect",scene:id});
+    if(!info?.titles?.length)throw Error(uiText("File inaccessible or multiple files attached.", "Fichier inaccessible ou plusieurs fichiers associés."));
+    const box=document.createElement("dialog");
+    box.style.cssText="width:min(95vw,860px);max-height:94vh;overflow:auto;background:#101c29;color:#eaf3fa;border:1px solid #476071;border-radius:12px;padding:20px";
+    const clock=n=>[Math.floor(n/3600),Math.floor(n/60)%60,Math.floor(n)%60].map(x=>String(x).padStart(2,"0")).join(":");
+    const clean=t=>t.replace(/\s*[-–·(]*\s*(?:film\s+)?complet(?:\s*\(.*)?$/i,"").trim();
+    const diff=n=>(Math.round(Math.abs(n)*100)/100).toLocaleString(uiText("en-US","fr-FR"))+" s";
+    const norm=t=>t.normalize("NFD").toLowerCase().replace(/[^a-z0-9]/g,"");
+    const call=(action,body)=>serverOp("mediaIndexer",{action,scene:id,request:JSON.stringify({identity:info.identity,...body})});
+    box.innerHTML=`<style>
+      .ms-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:7px;margin:10px 0}
+      .ms-grid button{background:#192d3e;color:inherit;padding:10px;border:1px solid #405367;text-align:left;border-radius:7px}
+      .ms-grid button[aria-pressed=true]{background:#153b3e;border-color:#51decc}
+      .ms-grid small,.ms-track small{display:block;color:#b1ccdb;font-size:13px;margin-top:3px}
+      .ms-track{display:flex;align-items:center;gap:12px;border-top:1px solid #31495d;padding:9px 0;flex-wrap:wrap}
+      .ms-track input{accent-color:#36cbb9;transform:scale(1.2)}
+      .ms-track select{max-width:100%;background:#213749;color:white;padding:6px}
+      .ms-foot{position:sticky;bottom:-20px;background:#101c29;padding:12px 0;display:flex;justify-content:flex-end;gap:8px;align-items:center;flex-wrap:wrap}
+      </style><h3>${uiText("1 · Identify movie", "1 · Identifier le film")}</h3>
+      <p>${uiText("File ·", "Fichier ·")} ${clock(info.duration)} · ${esc(info.studio||uiText("Unknown studio", "Studio inconnu"))} ${esc(info.date||"")}</p>
+      <style>
+        .ms-search-row{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:12px 0}
+        .ms-search-row label{margin:0;flex:1 1 155px}
+        .ms-search-row input{margin-top:5px;width:100%;min-width:0}
+        .ms-search-row [hidden]{display:none!important}
+        .ms-search-modes{display:flex;gap:6px;flex-wrap:wrap}
+        .ms-search-modes [aria-pressed=true]{border-color:#51decc;color:#80ece0;background:#153b3e}
+      </style>
+      <div class="ms-search-modes"><button class="mv-btn" data-fields aria-pressed="true">${uiText("By metadata", "Par métadonnées")}</button><button class="mv-btn" data-link aria-pressed="false">${uiText("By URL", "Par URL")}</button></div>
+      <div class="ms-search-row">
+        <label style="flex:2 1 200px">${uiText("Title", "Titre")}<input class="form-control" data-name maxlength="140" placeholder="${uiText("Movie title", "Titre du film")}"></label>
+        <label style="flex:0 1 96px">${uiText("Year", "Année")}<input class="form-control" data-year inputmode="numeric" maxlength="4" placeholder="${uiText("YYYY", "AAAA")}"></label>
+        <label>Studio<input class="form-control" data-studio maxlength="120" placeholder="${uiText("Optional", "Facultatif")}"></label>
+        <label hidden style="flex:1 1 270px">${uiText("Movie page URL", "URL de la fiche du film")}<input type="url" class="form-control" data-url placeholder="https://…" maxlength="1500" autocomplete="off"></label>
+        <button class="mv-btn mv-pri" data-search>${uiText("Search", "Rechercher")}</button>
+      </div>
+      <small hidden data-sites>TPDB · Adult DVD Marketplace · Adult Film Database · Adult Empire · Data18 · IAFD</small>
+      <div data-films class="ms-grid"></div><p data-info role="status"></p>
+      <h4>${uiText("2 · Find scenes", "2 · Retrouver les scènes")}</h4>
+      <div data-live role="status"></div><div data-tracks></div>
+      <div data-summary style="color:#8ee4da;margin:10px 0"></div>
+      <div data-notes style="color:#ffcb84"></div>
+      <label style="display:block;margin-top:12px">${uiText("Timestamps to open in the player", "Repères à ouvrir dans le lecteur")}<select class="form-control" data-source></select></label>
+      <p data-hint></p><textarea class="form-control" rows="5" data-cuts aria-label="${uiText("Scene start times", "Débuts des scènes")}"></textarea>
+      <div class="ms-foot"><span role="alert" style="color:#ffbc72;flex:1"></span><button class="mv-btn" data-cancel>${uiText("Cancel", "Annuler")}</button><button class="mv-btn" data-confirm-film hidden title="${uiText("Save movie and resume splitting later", "Enregistrer le film et reprendre le découpage plus tard")}">${uiText("Confirm movie", "Confirmer le film")}</button><button class="mv-btn mv-pri" data-open>${uiText("Check in player", "Vérifier dans le lecteur")}</button></div>`;
+    const find=s=>box.querySelector(s),name=find("[data-name]"),source=find("[data-source]"),cuts=find("[data-cuts]"),open=find("[data-open]"),tracks=find("[data-tracks]"),live=find("[data-live]"),films=find("[data-films]"),alert=find("[role=alert]");
+    const year=find("[data-year]"),studio=find("[data-studio]"),url=find("[data-url]");
+    let version=0,catalog=null,choices=[],pending=false,confirming=false,byURL=false,resolved=false;
+    const review=info.review,saveFilm=find("[data-confirm-film]");
+    let chosenFilm=null;
+    let targets=[];
+    const associations=()=>targets.filter((t,i)=>t>=0&&choices[i]!=null);
+    if(review){
+      box.querySelector("h3").textContent=uiText("Refresh metadata", "Actualiser les métadonnées");
+      box.querySelector("h4").textContent=uiText("Match records to existing segments", "Associer les fiches aux segments existants");
+      const note=document.createElement("p");note.style.color="#8ee4da";
+      note.textContent=review.cuts.length+uiText(" segments · ", " segments · ")+review.cuts.filter(c=>c.checked).length+uiText(" validated. Times, saved titles, approvals and files will stay unchanged.", " validés. Les horaires, titres enregistrés, validations et fichiers restent inchangés.");
+      tracks.before(note);
+      open.textContent=uiText("Add metadata", "Ajouter les métadonnées");
+    }
+    const picked=()=>choices.flatMap((v,i)=>v==null?[]:[catalog.groups[i].options[v]]);
+    function reset(){
+      chosenFilm=null;saveFilm.hidden=true;tracks.replaceChildren();catalog=null;choices=[];alert.textContent=live.textContent=find("[data-notes]").textContent=find("[data-summary]").textContent="";
+      source.replaceChildren();
+      info.sets.forEach((s,i)=>source.add(new Option(s.source+" · "+s.rows.length+" segments",i)));
+      source.add(new Option(uiText("Enter manually", "Saisie manuelle"),"manual"));cuts.value="";update()
+    }
+    function update(){
+      const items=picked(),total=items.reduce((sum,o)=>sum+(o.duration||0),0),gap=info.duration-total;
+      const estimated=source.value==="estimate",manual=source.value==="manual",set=info.sets[source.value];
+      const unresolved=catalog?.groups.some((g,i)=>g.options.length>1&&choices[i]===undefined);
+      if(review){
+        source.parentElement.style.display="none";find("[data-hint]").hidden=true;cuts.style.display="none";
+        const slots=associations(),dup=new Set(slots).size!==slots.length;
+        find("[data-summary]").textContent=dup?uiText("Each segment can only have one record.", "Un segment ne peut recevoir qu’une seule fiche."):catalog?uiText("Movie details + ", "Fiche du film + ")+slots.length+uiText(" segments to enrich out of ", " segment(s) à enrichir sur ")+review.cuts.length:"";
+        open.disabled=pending||confirming||!catalog||dup||choices.some((v,i)=>v===undefined&&targets[i]>=0);
+        return
+      }
+      if(catalog)find("[data-summary]").textContent=items.length+uiText(" selected scenes · ", " scènes retenues · ")+clock(total)+uiText(" of known durations · ", " de durées connues · ")+diff(gap)+(gap>=0?uiText(" unassigned", " non attribuées"):uiText(" over", " en trop"));
+      cuts.hidden=!manual||pending;cuts.style.display=manual&&!pending?"block":"none";
+      source.parentElement.hidden=pending;find("[data-hint]").hidden=pending;
+      let hint=manual?uiText("One start per line (HH:MM:SS or seconds), optionally followed by a title.", "Un début par ligne (HH:MM:SS ou secondes), suivi du titre facultatif."):estimated?uiText("Estimated by adding durations from 00:00:00. Check transitions and bonus placement in the player.", "Horaires estimés par cumul depuis 00:00:00. Vérifie les transitions et la place des bonus dans le lecteur."):uiText("Local timestamps will be kept.", "Les repères locaux seront conservés.");
+      if(estimated&&items.some(o=>!o.duration))hint=uiText("Missing duration. Choose local timestamps or enter start times.", "Durée manquante. Choisis des repères locaux ou renseigne les débuts.");
+      if(estimated&&gap< -1)hint=uiText("These durations exceed the file length. Check the edition or variants.", "Ces durées dépassent le fichier. Vérifie l’édition ou les variantes.");
+      if(unresolved)hint=uiText("Select the variants to continue.", "Sélectionne les variantes avant de continuer.");
+      find("[data-hint]").textContent=hint;
+      open.disabled=pending||confirming||(byURL&&!resolved)||!!unresolved||!!(estimated&&(items.length<2||items.some(o=>!o.duration)||gap< -1))||!!(set&&items.length&&set.rows.length!==items.length);
+      if(set&&items.length&&set.rows.length!==items.length)find("[data-hint]").textContent=uiText("The number of timestamps must match the selected scenes.", "Le nombre de repères doit correspondre aux scènes retenues.");
+    }
+    source.onchange=update;
+    function list(){
+      tracks.replaceChildren();
+      catalog.groups.forEach((g,i)=>{
+        const row=document.createElement("div"),check=document.createElement("input"),body=document.createElement("div");
+        row.className="ms-track";body.style.flex="1 1 200px";row.append(check,body);
+        const item=g.options[choices[i]??0];
+        check.type="checkbox";check.checked=choices[i]!=null;check.disabled=choices[i]===undefined;
+        check.setAttribute("aria-label",uiText("Keep ", "Retenir ")+item.title);
+        check.onchange=()=>{choices[i]=check.checked?(g.options.length===1?0:undefined):null;list()};
+        body.innerHTML=`<b>${esc(item.title)}</b><small>${esc(item.sources.join(" + "))} · ${esc(item.studio||"")} ${esc(item.date||"")} ${item.linked?uiText("· linked to movie", "· liée au film"):""}</small><small>${esc(item.performers.join(", "))}</small>`;
+        if(g.options.length>1){
+          const select=document.createElement("select");select.setAttribute("aria-label",uiText("Variant ", "Variante ")+g.number);
+          select.add(new Option(uiText("Choose variant", "Choisir la variante"),""));select.add(new Option(uiText("Ignore", "Ignorer"),"skip"));
+          g.options.forEach((o,j)=>select.add(new Option((o.duration?clock(o.duration):uiText("Unknown duration", "Durée inconnue"))+" · "+o.performers.join(", ")+" · "+o.sources.join("/"),j)));
+          select.value=choices[i]===undefined?"":choices[i]===null?"skip":String(choices[i]);
+          select.onchange=()=>{choices[i]=select.value==="skip"?null:select.value===""?undefined:+select.value;list()};row.append(select)
+        }else row.append(document.createTextNode(item.duration?clock(item.duration):uiText("Unknown duration", "Durée inconnue")));
+        if(review){
+          check.remove();
+          const target=document.createElement("select");
+          target.setAttribute("aria-label",uiText("Segment for ", "Segment pour ")+item.title);
+          target.add(new Option(uiText("Do not link", "Ne pas associer"),-1));
+          review.cuts.forEach((s,j)=>target.add(new Option((s.checked?"✓ ":"")+(j+1)+" · "+clock(s.start)+" – "+clock(s.end)+" · "+s.title,j)));
+          target.value=String(targets[i]);target.disabled=choices[i]===null;
+          target.onchange=()=>{targets[i]=Number(target.value);update()};
+          row.append(target)
+        }else for(const [delta,icon] of [[-1,"↑"],[1,"↓"]]){
+          const j=i+delta,move=document.createElement("button");
+          move.className="mv-btn";move.textContent=icon;move.disabled=j<0||j>=catalog.groups.length;
+          move.title=delta<0?uiText("Move scene up", "Monter la scène"):uiText("Move scene down", "Descendre la scène");
+          move.onclick=()=>{
+            if(!catalog.groups[j])return;
+            for(const arr of [catalog.groups,choices])[arr[i],arr[j]]=[arr[j],arr[i]];
+            list()
+          };row.append(move)
+        }
+        tracks.append(row)
+      });update()
+    }
+    async function choose(film,b){
+      const epoch=++version;pending=true;reset();
+      for(const x of films.children)x.setAttribute("aria-pressed",x===b?"true":"false");
+      chosenFilm=film;saveFilm.hidden=!!review;
+      if(byURL)resolved=true;
+      name.value=film.title;
+      live.textContent=uiText("Searching TPDB and StashDB for scenes and durations…", "Recherche des scènes et durées sur TPDB et StashDB…");
+      try{
+        const result=await call("scenes",{ticket:film.ticket});
+        if(epoch!==version)return;
+        if(!result?.groups)throw Error();
+        catalog=result;result.groups.forEach((g,i)=>g.original=i);choices=result.groups.map(g=>g.options.length===1?0:undefined);
+        if(review){
+          targets=result.groups.map((g,i)=>{
+            const match=review.cuts.flatMap((s,j)=>g.options.some(o=>norm(o.title)===norm(s.title))?[j]:[]);
+            if(match.length===1)return match[0];
+            return result.groups.length===review.cuts.length&&!result.missing&&g.number===i+1?i:-1
+          })
+        }
+        live.textContent=result.groups.length+uiText(" suggested scenes · ", " scènes proposées · ")+film.title;
+        find("[data-notes]").textContent=result.notes.join(" · ");
+        if(result.groups.length){
+          source.add(new Option(uiText("Published durations · check estimates", "Durées publiées · estimation à vérifier"),"estimate"),0);
+          const match=info.sets.findIndex(s=>s.rows.length===result.groups.length);
+          source.value=match>=0?String(match):"estimate";
+          if(!review&&result.missing)find("[data-notes]").textContent+=uiText(" · Partial list. Missing durations may shift all subsequent scenes.", " · Liste partielle. Le cumul peut décaler les scènes après chaque manque.");
+        }
+        list()
+      }catch{if(epoch===version)live.textContent=uiText("Scene search unavailable. Retry or use local timestamps.", "Recherche des scènes indisponible. Réessaie ou utilise les repères locaux.")}
+      finally{if(epoch===version){pending=false;update()}}
+    }
+    async function search(){
+      const text=clean(name.value),epoch=++version;
+      resolved=false;
+      pending=true;films.replaceChildren();reset();
+      const infoBox=find("[data-info]");infoBox.textContent=byURL?uiText("Reading movie details…", "Lecture de la fiche du film…"):uiText("Searching TPDB for the full movie…", "Recherche du film complet sur TPDB…");
+      try{
+        if(byURL&&!url.value.trim()){infoBox.textContent=uiText("Paste the movie page URL.", "Colle l’URL de la fiche du film.");return}
+        if(!byURL&&year.value&&!/^(18|19|20)\d{2}$/.test(year.value)){infoBox.textContent=uiText("Check the four-digit year.", "Vérifie l’année sur quatre chiffres.");return}
+        const result=await call("movies",byURL?{url:url.value.trim()}:{text,year:year.value.trim(),studio:studio.value.trim()});
+        if(epoch!==version)return;
+        if(!result?.films)throw Error();
+        infoBox.textContent=result.warning||(byURL?uiText("Identified from URL.", "Fiche identifiée depuis le lien."):uiText("Year and studio help rank editions.", "L’année et le studio servent à classer les éditions."));
+        result.films.forEach(f=>{
+          const b=document.createElement("button");b.type="button";b.onclick=()=>choose(f,b);
+          b.innerHTML=`<b>${esc(f.title)}</b><small>${esc([f.source,f.studio,f.date].filter(Boolean).join(" · "))}</small><small>${f.duration?clock(f.duration)+uiText(" · difference ", " · écart ")+diff(f.duration-info.duration):uiText("Duration unavailable", "Durée non renseignée")}</small>`;films.append(b)
+        });
+        let i=byURL&&result.films.length===1?0:result.films.findIndex(f=>norm(f.title)===norm(text));
+        if(i<0)i=result.films.findIndex(f=>["Titre seul","Title only"].includes(f.source));
+        if(i>=0)await choose(result.films[i],films.children[i])
+      }catch{if(epoch===version)infoBox.textContent=uiText("Search unavailable. Correct the title or use local timestamps.", "Recherche indisponible. Corrige le titre ou utilise les repères locaux.")}
+      finally{if(epoch===version){pending=false;update()}}
+    }
+    name.value=clean(review?.film||info.titles[0].title);
+    year.value=(info.date||"").slice(0,4);studio.value=info.studio||"";
+    const invalidate=()=>{version++;pending=false;resolved=false;films.replaceChildren();find("[data-info]").textContent=byURL?uiText("Paste the direct movie link, then search.", "Colle le lien direct du film, puis recherche sa fiche."):uiText("Search again with these criteria.", "Relance la recherche avec ces critères.");reset()};
+    function mode(link){
+      if(byURL===link)return;
+      byURL=link;
+      for(const field of [name,year,studio])field.parentElement.hidden=link;
+      url.parentElement.hidden=find("[data-sites]").hidden=!link;
+      find("[data-fields]").setAttribute("aria-pressed",String(!link));
+      find("[data-link]").setAttribute("aria-pressed",String(link));
+      invalidate();(link?url:name).focus()
+    }
+    find("[data-fields]").onclick=()=>mode(false);find("[data-link]").onclick=()=>mode(true);
+    for(const field of [name,year,studio,url]){
+      field.oninput=invalidate;
+      field.onkeydown=e=>{if(e.key==="Enter")search()}
+    }
+    find("[data-search]").onclick=search;
+    document.body.append(box);box.showModal();
+    reset();
+    if(info.confirmed){
+      const f=info.confirmed,b=document.createElement("button");
+      b.className="mv-btn";b.textContent=[f.title,f.studio,f.date,f.source].filter(Boolean).join(" · ");
+      b.onclick=()=>choose(f,b);films.append(b);
+      find("[data-info]").textContent=uiText("Movie confirmed · Resume splitting or search for another edition.", "Film confirmé · Reprends le découpage ou recherche une autre édition.");
+      choose(f,b)
+    }else if(info.titles[0].source!=="Fichier"&&name.value.length>=2)search();
+    else find("[data-info]").textContent=uiText("Confirm the public title before searching.", "Confirme le titre public avant la recherche.");
+    return new Promise(resolve=>{
+      box.onclose=()=>{version++;box.remove();resolve(false)};find("[data-cancel]").onclick=()=>box.close();
+      box.oncancel=e=>{if(confirming)e.preventDefault()};
+      saveFilm.onclick=async()=>{
+        if(confirming||!chosenFilm||review)return;
+        const film=chosenFilm;
+        confirming=true;version++;pending=false;
+        box.querySelectorAll("input,button,select,textarea").forEach(x=>x.disabled=true);
+        try{
+          const result=await call("identify",{ticket:film.ticket,confirm:true});
+          if(!result?.identified)throw Error(uiText("Unable to confirm. Search again.", "Confirmation impossible. Relance la recherche."));
+          box.onclose=null;box.close();box.remove();resolve("identified")
+        }catch(e){
+          confirming=false;alert.textContent=e.message;
+          box.querySelectorAll("input,button,select,textarea").forEach(x=>x.disabled=false);update()
+        }
+      };
+      open.onclick=async()=>{
+        try{
+          if(review){
+            if(!catalog||open.disabled)return;
+            const slots=associations();
+            if(!window.confirm(uiText("Add metadata from “ ", "Ajouter les métadonnées de « ")+name.value+uiText(" ” and enrich ", " » et enrichir ")+slots.length+uiText(" segments? Other segments will stay unchanged. Nothing will be sent to Stash.", " segment(s) ? Les autres segments restent inchangés. Aucun envoi vers Stash.")))return;
+            confirming=true;box.querySelectorAll("input,button,select,textarea").forEach(x=>x.disabled=true);
+            alert.textContent=uiText("Saving split and adding metadata…", "Sauvegarde du découpage et ajout des métadonnées…");
+            const result=await call("refresh",{ticket:catalog.ticket,version:review.version,targets:slots,choices:choices.map((v,i)=>targets[i]>=0?v:null)});
+            if(!result?.ready)throw Error(result?.error||uiText("Refresh failed. Reopen search.", "Actualisation impossible. Rouvre la recherche."));
+            box.onclose=null;box.close();box.remove();resolve(true);return
+          }
+          const selected=picked(),estimated=source.value==="estimate";
+          let start=0;
+          const rows=estimated?selected.map(o=>{
+            const row={start,end:Math.min(info.duration,start+o.duration),title:o.title};start=row.end;return row
+          }):info.sets[source.value]?.rows||cuts.value.trim().split(/\n/).map(line=>{
+            const m=line.trim().match(/^((?:\d+:){0,2}\d+(?:[.,]\d+)?)(?:\s+(.+))?$/);
+            if(!m)throw Error(uiText("Check timestamps.", "Vérifie les horaires."));
+            const parts=m[1].replace(",",".").split(":").map(Number);
+            if(parts.slice(1).some(n=>n>=60))throw Error(uiText("Invalid minutes or seconds.", "Minutes ou secondes invalides."));
+            return {start:parts.reduce((a,b)=>a*60+b,0),title:m[2]||""}
+          });
+          if(source.value==="manual")rows.forEach((r,i)=>r.end=rows[i+1]?.start??info.duration);
+          if(!name.value.trim()||name.value.trim().length>180||rows.length<2||rows.length>150||rows.some(r=>r.end-r.start<.04||r.end>info.duration))throw Error(uiText("Check title and boundaries.", "Vérifie le titre et les bornes."));
+          if(selected.length&&rows.length!==selected.length)throw Error(uiText("The number of timestamps must match the selected scenes.", "Le nombre de repères doit correspondre aux scènes retenues."));
+          if(estimated&&(catalog.missing||info.duration-start>60)&&!window.confirm(uiText("Incomplete series or duration mismatch. Open these estimates for review? No files will be split.", "Série incomplète ou durée différente. Ouvrir ces estimations pour vérification manuelle ? Aucun fichier ne sera découpé.")))return;
+          confirming=true;box.querySelectorAll("input,button,select,textarea").forEach(x=>x.disabled=true);
+          alert.textContent=uiText("Matching tags and performers…", "Rapprochement des tags et interprètes…");
+          const result=await call("prepare",{title:name.value,rows,estimated,filmTicket:chosenFilm?.ticket,...(selected.length?{ticket:catalog.ticket,choices,order:catalog.groups.map(g=>g.original)}:{})});
+          if(!result?.ready)throw Error(uiText("Review unavailable. Scan again.", "Revue indisponible. Relance l’analyse."));
+          box.onclose=null;box.close();box.remove();resolve(true)
+        }catch(e){alert.textContent=e.message;confirming=false;box.querySelectorAll("input,button,select,textarea").forEach(x=>x.disabled=false);update()}
+      }
+    })
+  }
+
+  async function filmReview(id){
+    const result=await serverOp("mediaIndexer",{action:"open",scene:id});
+    if(!result?.html)throw Error(uiText("Review unavailable. Refresh the library.", "Revue indisponible. Actualisez la bibliothèque."));
+    const dialog=document.createElement("dialog"),frame=document.createElement("iframe"),close=document.createElement("button");
+    dialog.style.cssText="width:98vw;height:96vh;max-width:98vw;max-height:96vh;background:#101c29;border:1px solid #476071;border-radius:12px;padding:6px;color:white";
+    close.textContent=uiText("Back to movies", "Retour aux films");close.className="btn btn-secondary btn-sm";
+    frame.title=uiText("Movie Splitter review", "Découpage Movie Splitter");frame.style.cssText="width:100%;height:calc(100% - 38px);border:none;display:block";
+    dialog.append(close,frame);document.body.append(dialog);
+    let running=false;
+    dialog.addEventListener("cancel",e=>{e.preventDefault();close.click()});
+    close.onclick=()=>{
+      if(running)return;
+      if(frame.contentWindow?.reviewDirty?.()&&!window.confirm(uiText("Leave without saving the draft?", "Quitter sans enregistrer le brouillon ?")))return;
+      dialog.close();dialog.remove();
+      if(FI.rows){
+        const previous=FI.rows;
+        (async()=>{
+          const status=await serverOp("mediaIndexer",{action:"index"});
+          if(previous!==FI.rows||!status?.reviews)return;
+          FI.reviews=status.reviews;
+          const row=(await filmRead([id])).get(id);
+          if(previous!==FI.rows||!row)return;
+          FI.rows=previous.map(r=>r.id===id?row:r);FI.plan=null;
+          reconcileFilms();
+          render()
+        })().catch(()=>{FI.status=uiText("Refresh failed. Scan again.", "Actualisation impossible. Relance l’analyse.");render()})
+      }
+    };
+    frame.mediaRequest=async request=>{
+      if(running)throw Error(uiText("Operation in progress", "Opération en cours"));
+      running=true;close.disabled=true;
+      try{
+        return await serverOp("mediaIndexer",{action:"request",scene:id,request:JSON.stringify(request)});
+      }finally{running=false;close.disabled=false}
+    };
+    dialog.showModal();
+    frame.srcdoc=result.html;
+  }
+  async function filmAction(d){
+    if(FI.busy)return;
+    const action=d.fi;
+    if(action==="scan"){
+      const input=pageEl.querySelector('[data-mi="minutes"]');
+      if(!input?.value||!input.reportValidity())return;
+      FI.minutes=Number(input.value);
+    }
+    FI.status="";
+    const plan=FI.plan;
+    FI.plan=null;
+    try{
+      if(action==="scan"){FI.busy=uiText("Reading movies…", "Lecture des films…");render();await filmScan()}
+      if(action==="view"&&FI.view!==d.view){FI.view=d.view;FI.page=0;FI.selected.clear()}
+      if(action==="all")for(const r of filmFiltered())if(r.eligible)FI.selected.add(r.id);
+      if(action==="none")FI.selected.clear();
+      if(action==="prev")FI.page=Math.max(0,FI.page-1);
+      if(action==="next")FI.page++;
+      if(action==="prepare"||action==="refresh"){
+        FI.busy=uiText("Reading metadata and chapters…", "Lecture des métadonnées et des chapitres…");render();
+        const outcome=await prepareFilm(d.id);
+        if(outcome){
+          const row=FI.rows.find(r=>r.id===d.id);
+          if(action==="prepare"){
+            row.ready=outcome!=="identified";row.bucket="active";
+            row.evidenceText=()=>row.ready?uiText("Check split", "Découpage à vérifier"):uiText("Metadata needed", "Métadonnées à compléter");
+            FI.reviews[d.id]=row.ready?true:{identifiedOnly:true};
+            FI.selected.delete(d.id);reconcileFilms();
+            FI.status=uiText("Movie confirmed · Find it in “In progress”.", "Film confirmé · Retrouve-le dans « En cours ».")
+          }
+          if(outcome!=="identified")await filmReview(d.id)
+        }
+      }
+      if(action==="review"){FI.busy=uiText("Opening split review…", "Ouverture du découpage…");render();await filmReview(d.id)}
+      if(action==="preview"){
+        const hits=filmTarget();
+        if(hits.length!==1)throw Error(uiText("Select an existing, unambiguous tag.", "Choisis une étiquette existante et non ambiguë."));
+        const tag=hits[0],rows=FI.rows.filter(r=>r.eligible&&FI.selected.has(r.id)&&!r.tags.includes(tag.id));
+        if(!rows.length)throw Error(uiText("Nothing to add. Check selection.", "Aucun ajout nécessaire. Vérifie la sélection."));
+        FI.plan={tag,rows,remove:false};
+      }
+      if(action==="undo")FI.plan=FI.undo;
+      if(action==="apply"){FI.busy=uiText("Checking entries…", "Contrôle des fiches…");render();await filmApply(plan)}
+    }catch(e){FI.status=(action==="apply"?uiText("Batch interrupted. Review changes already made. ", "Lot interrompu. Vérifie les changements déjà effectués. "):"")+e.message}
+    finally{FI.busy="";render()}
+  }
+
   function renderNow() {
     let body;
     // 1.8.0: the page is there once your movies are in (S.groups); Find waits for its finder reads on its own
     const in1 = !!S.groups;
-    if (S.err) body = `<div class="mv-card mv-err">Movies could not read your library: ${esc(S.err)} <button class="mv-link" data-act="retry">Try again</button></div>`;
+    if (S.tab === "full") body = renderFullFilms();
+    else if (S.err) body = `<div class="mv-card mv-err">${uiText("Movies could not read your library:", "Lecture de la bibliothèque impossible :")} ${esc(S.err)} <button class="mv-link" data-act="retry">${uiText("Try again", "Réessayer")}</button></div>`;
     else if (S.tab === "movies" && S.focusId) body = renderFocus();
-    else if (!in1) body = loadingHtml(S.reading || "Reading your movies…");
+    else if (!in1) body = loadingHtml(S.reading || uiText("Reading your movies…", "Lecture des films…"));
     else body = ({ audit: renderAudit, find: renderFind, folder: renderFolder, movies: renderMovies, chapters: renderChapters, history: renderHistory, sources: renderSources }[S.tab] || renderFind)();
     // 1.8.0 (audit 2026-11-10): the tab strip is a tablist, each tab says whether it is the one shown
     // 1.9.1: --mv-navb, Stash's navbar at the bottom on phones: the sticky apply bar sits above it (it was hidden behind it)
-    pageEl.innerHTML = `<div class="mv" data-tab="${S.tab}" style="--mv-navb:${navBottom()}px">
+    pageEl.innerHTML = `<div class="mv" lang="${uiLanguage}" data-tab="${S.tab}" style="--mv-navb:${navBottom()}px">
       <div class="mv-head"><span class="mv-title" role="heading" aria-level="1">${ic("film")}Movies Toolkit</span>
-        ${in1 ? `<span class="mv-read">${S.refreshing ? `<span data-a="reading">${esc(S.reading)}</span>`
-          : `Read ${fmtAgo(S.readAt, Date.now())} <button class="mv-btn mv-sm" data-act="refresh" ${S.busy || runActive() ? "disabled" : ""} title="Read your scenes and movies again">${ic("refresh")} Read again</button>`}</span>` : ""}
-        <div class="mv-tabs" role="tablist">${TABS.map(([k, l, i, c]) => `<button class="mv-tab${S.tab === k ? " on" : ""}" role="tab" aria-selected="${S.tab === k}" style="--tc:var(--${c})" data-tab="${k}">${ic(i)}${l}</button>`).join("")}</div></div>
-      ${in1 && S.tab !== "sources" ? setupCard() : ""}
-      ${in1 && oldServer() ? `<div class="mv-card mv-warnc"><div class="mv-ch">${ic("refresh")}<b>Update the server part</b></div><div class="mv-note">${esc(oldServer())}</div></div>` : ""}
+        <a class="mv-link" href="/groups" data-go="/groups">${uiText("Movies ↗", "Films ↗")}</a><span class="mv-grow"></span>
+        ${in1 && !["full","audit"].includes(S.tab) ? `<span class="mv-read">${S.refreshing ? `<span data-a="reading">${esc(S.reading)}</span>`
+          : `<button class="mv-link" data-act="refresh" ${S.busy || runActive() ? "disabled" : ""} title="${uiText("Reload scenes and groups", "Relire les scènes et groupes")}">${ic("refresh")} ${uiText("Refresh", "Actualiser")}</button>`}</span>` : ""}
+        <select class="mv-language" data-movies-language aria-label="${uiText("Language","Langue")}"><option value="en" ${uiLanguage==="en"?"selected":""}>English</option><option value="fr" ${uiLanguage==="fr"?"selected":""}>Français</option></select>
+        <button class="mv-btn mv-sm" data-tab="sources">${ic("cog")} ${uiText("Settings", "Réglages")}</button>
+        <div class="mv-tabs" role="tablist">${TABS().map(([k,l,i])=>{const on=S.tab===k||k==="find"&&S.tab==="folder";return `<button class="mv-tab${on?" on":""}" role="tab" aria-selected="${on}" style="--tc:var(--bl)" data-tab="${k}">${ic(i)}${l}</button>`}).join("")}</div></div>
+      ${firstRun()}
+      ${["find","folder"].includes(S.tab)?`<div class="mv-line mv-switch"><button class="mv-chip ${S.tab==="find"?"on":""}" data-tab="find">${uiText("By scene", "Par scène")}</button><button class="mv-chip ${S.tab==="folder"?"on":""}" data-tab="folder">${uiText("By folder", "Par dossier")}</button><span class="mv-grow"></span>${in1?setupCard():""}</div>`:""}
+      ${in1 && oldServer() ? `<div class="mv-card mv-warnc"><div class="mv-ch">${ic("refresh")}<b>${uiText("Update the server part", "Mettre à jour le serveur")}</b></div><div class="mv-note">${esc(oldServer())}</div></div>` : ""}
       ${S.tab === "find" && S.cands && !S.focusId ? "" : `<div data-a="run">${runCard()}</div>`}
       ${S.busy ? `<div class="mv-card mv-busy" data-a="busy">${esc(S.busy)}</div>` : ""}
-      ${S.msg ? `<div class="mv-card mv-msg">${esc(S.msg)} <button class="mv-x" data-act="dismissmsg" aria-label="Dismiss">${ic("x")}</button></div>` : ""}
+      ${S.msg ? `<div class="mv-card mv-msg">${esc(S.msg)} <button class="mv-x" data-act="dismissmsg" aria-label="${uiText("Dismiss", "Fermer")}">${ic("x")}</button></div>` : ""}
       ${body}
       ${S.sheet ? sheetHtml() : ""}</div>`;
     tabsInView();
@@ -2463,21 +2988,21 @@
     const st = S.setup || { scrapers: [] };
     const has = (u) => !!scraperFor(u);
     return [
-      { k: "server", ok: !!(S.server && S.server.ok), name: "Server part", what: "Looks movies up and saves them.",
-        fix: S.server && S.server.err ? `Not answering: ${S.server.err}. It needs Python 3 on the Stash server.` : "Checking…", core: true },
-      { k: "ade", ok: aeReady(), name: "Adult Empire", what: "Covers, details and scene times.",
+      { k: "server", ok: !!(S.server && S.server.ok), name: uiText("Server part", "Serveur"), what: uiText("Looks movies up and saves them.", "Recherche et enregistre les films."),
+        fix: S.server && S.server.err ? `${uiText("Not answering:", "Aucune réponse :")} ${S.server.err}. It needs Python 3 on the Stash server.` : uiText("Checking…", "Contrôle…"), core: true },
+      { k: "ade", ok: aeReady(), name: "Adult Empire", what: uiText("Covers, details and scene times.", "Jaquettes, fiches et horaires des scènes."),
         fix: "Settings > Metadata Providers > Available Scrapers. Install “AdultEmpire”.", go: "/settings?tab=metadata-providers" },
-      { k: "tpdb", ok: !!st.tpdbKey, name: "ThePornDB", what: "Scene lists and scene details.",
-        fix: "Get a free API key at theporndb.net. Paste it at the top of the Settings tab.", go: "/settings?tab=metadata-providers" },
-      { k: "iafd", ok: has("https://www.iafd.com/title.rme/id=x"), name: "IAFD", what: "Reads IAFD links on your scenes.",
-        fix: "Install the “IAFD” scraper. It needs Python packages.", go: "/settings?tab=metadata-providers", optional: true },
-      { k: "data18", ok: has("https://www.data18.com/movies/1"), name: "data18", what: "Reads data18 links on your scenes.",
-        fix: "Install the “data18” scraper.", go: "/settings?tab=metadata-providers", optional: true },
-      { k: "adm", ok: true, name: "Adult DVD Marketplace", what: "Built-in DVD search. Confirm the edition before applying.", optional: true },
-      { k: "stashdb", ok: !!S.setup?.stashdb, name: "StashDB", what: "Uses scene titles and linked DVD pages when movie matching is uncertain.",
-        fix: "Configure the StashDB stash-box endpoint.", go: "/settings?tab=metadata-providers", optional: true },
-      { k: "afdb", ok: has("https://www.adultfilmdatabase.com/video/1/"), name: "Adult Film Database", what: "Reads /video/ links via the group scraper.",
-        fix: "Install AdultFilmDatabase.", go: "/settings?tab=metadata-providers", optional: true },
+      { k: "tpdb", ok: !!st.tpdbKey, name: "ThePornDB", what: uiText("Scene lists and scene details.", "Liste et détails des scènes."),
+        fix: uiText("Get a free API key at theporndb.net. Paste it at the top of the Settings tab.", "Obtiens une clé gratuite sur theporndb.net et colle-la en haut des réglages."), go: "/settings?tab=metadata-providers" },
+      { k: "iafd", ok: has("https://www.iafd.com/title.rme/id=x"), name: "IAFD", what: uiText("Reads IAFD links on your scenes.", "Lit les liens IAFD de tes scènes."),
+        fix: uiText("Install the “IAFD” scraper. It needs Python packages.", "Installe le scraper « IAFD » et ses dépendances Python."), go: "/settings?tab=metadata-providers", optional: true },
+      { k: "data18", ok: has("https://www.data18.com/movies/1"), name: "data18", what: uiText("Reads data18 links on your scenes.", "Lit les liens data18 de tes scènes."),
+        fix: uiText("Install the “data18” scraper.", "Installe le scraper « data18 »."), go: "/settings?tab=metadata-providers", optional: true },
+      { k: "adm", ok: true, name: "Adult DVD Marketplace", what: uiText("Built-in DVD search. Confirm the edition before applying.", "Recherche DVD intégrée. Confirme l’édition avant application."), optional: true },
+      { k: "stashdb", ok: !!S.setup?.stashdb, name: "StashDB", what: uiText("Uses scene titles and linked DVD pages when movie matching is uncertain.", "Utilise les titres des scènes et les pages DVD liées en cas de doute."),
+        fix: uiText("Configure the StashDB stash-box endpoint.", "Configure le serveur Stash-box de StashDB."), go: "/settings?tab=metadata-providers", optional: true },
+      { k: "afdb", ok: has("https://www.adultfilmdatabase.com/video/1/"), name: "Adult Film Database", what: uiText("Reads /video/ links via the group scraper.", "Lit les liens /video/ via le scraper de groupes."),
+        fix: uiText("Install AdultFilmDatabase.", "Installe AdultFilmDatabase."), go: "/settings?tab=metadata-providers", optional: true },
     ];
   }
   function setupCard() {
@@ -2485,16 +3010,15 @@
     const ready = list.filter((x) => x.ok).length;
     const broken = list.some((x) => x.core && !x.ok && S.server && S.server.checked);
     const enough = !broken && list.some((x) => ["adm", "ade", "tpdb"].includes(x.k) && x.ok);
-    const open = S.setupOpen ?? (!enough || !prefs().setupSeen);
-    if (!open) return `<div class="mv-line mv-src">Sources: ${list.map((x) => `<span class="mv-pill${x.ok ? " mv-good" : " mv-off"}">${esc(x.name)}</span>`).join("")}
-      <button class="mv-link" data-act="setup">Set up</button></div>`;
-    return `<div class="mv-card mv-setup"><div class="mv-ch"><b role="heading" aria-level="2">Sources</b><span class="mv-muted">${ready} of ${list.length} ready</span><span class="mv-grow"></span>
-        ${enough ? `<button class="mv-btn mv-sm" data-act="setupdone">${ic("check")} Done</button>` : ""}</div>
-      <div class="mv-intro">${enough ? "You are set." : "Set up Adult Empire or ThePornDB to start."}</div>
+    const open = S.setupOpen ?? !enough;
+    if (!open) return `<button class="mv-link" data-act="setup">Sources · ${ready}/${list.length} ${uiText("available ▾", "disponibles ▾")}</button>`;
+    return `<div class="mv-card mv-setup"><div class="mv-ch"><b role="heading" aria-level="2">Sources</b><span class="mv-muted">${ready}/${list.length} ${uiText("available","disponibles")}</span><span class="mv-grow"></span>
+        ${enough ? `<button class="mv-btn mv-sm" data-act="setupdone">${ic("check")} ${uiText("Collapse", "Réduire")}</button>` : ""}</div>
+      <div class="mv-intro">${enough ? uiText("Sources configured.", "Sources configurées.") : uiText("Check the sources below.", "Vérifie les sources ci-dessous.")}</div>
       <div class="mv-srcs">${list.map((x) => `<div class="mv-src1${x.ok ? " ok" : ""}"><div class="mv-ch"><span class="mv-dot"></span><b>${esc(x.name)}</b>
-          <span class="mv-muted">${x.ok ? "Ready" : x.optional ? "Optional" : "Not set up"}</span></div>
-        <div class="mv-muted">${esc(x.what)}</div>${x.ok ? "" : `<div class="mv-note">${esc(x.fix)}</div>${x.go ? `<a class="mv-link" href="${x.go}" data-go="${x.go}">Open settings</a>` : ""}`}</div>`).join("")}</div>
-      ${list.every((x) => x.ok) ? "" : `<div class="mv-note">Then press Read again.</div>`}</div>`;
+          <span class="mv-muted">${x.ok ? uiText("Ready", "Prêt") : x.optional ? uiText("Optional", "Facultatif") : uiText("Setup required", "À configurer")}</span></div>
+        <div class="mv-muted">${esc(x.what)}</div>${x.ok ? "" : `<div class="mv-note">${esc(x.fix)}</div>${x.go ? `<a class="mv-link" href="${x.go}" data-go="${x.go}">${uiText("Settings", "Réglages")}</a>` : ""}`}</div>`).join("")}</div>
+      ${list.every((x) => x.ok) ? "" : `<div class="mv-note">${uiText("Refresh after changes.", "Actualise après modification.")}</div>`}</div>`;
   }
   // ── The Sources tab (1.8.0, audit 2026-11-10: every other toolkit has one) ──
   // What the plugin looks movies up with, read-only: the server part (its
@@ -2504,38 +3028,38 @@
   const SCRAPER_SITES = [["Adult Empire", "https://www.adultempire.com/1/x.html"], ["Adult Empire", "https://www.adultdvdempire.com/1/x.html"],
     ["IAFD", "https://www.iafd.com/title.rme/id=x"], ["data18", "https://www.data18.com/movies/1"]];
   const scraperSites = (s) => [...new Set(SCRAPER_SITES.filter(([, url]) => (s.urls || []).some((u) => url.toLowerCase().includes(String(u).toLowerCase()))).map(([name]) => name))];
-  const TPDB_FROM = { stash: "Its key comes from your ThePornDB stash-box endpoint.", plugin: "Its key is the one saved at the top of this tab.",
-    scenetoolkit: "Its key is Scenes Toolkit's: this plugin has none of its own." };
+  const TPDB_FROM = { stash: uiText("Its key comes from your ThePornDB stash-box endpoint.", "La clé provient de la connexion Stash-box ThePornDB."), plugin: uiText("Its key is the one saved at the top of this tab.", "La clé est enregistrée en haut de cet onglet."),
+    scenetoolkit: uiText("Its key is Scenes Toolkit's: this plugin has none of its own.", "La clé provient de Scenes Toolkit. Ce plugin ne possède pas de clé propre.") };
   function sourceItems() {
     const st = S.setup || { scrapers: [] }, sv = S.server, old = oldServer();
     return sources().map((x) => {
       if (x.k === "server") {
         const ver = sv && sv.ok && sv.version ? ` Version ${sv.version}.` : "";
-        return { ...x, ok: x.ok && !old, what: `${x.what}${ver}`, state: x.ok && !old ? "Ready" : old ? "Older than this page" : sv && sv.checked ? "Not answering" : "Checking…",
+        return { ...x, ok: x.ok && !old, what: `${x.what}${ver}`, state: x.ok && !old ? uiText("Ready", "Prêt") : old ? uiText("Older than this page", "Plus ancien que cette page") : sv && sv.checked ? uiText("Not answering", "Sans réponse") : uiText("Checking…", "Contrôle…"),
           fix: old || x.fix, go: "" };
       }
-      if (x.k === "tpdb") return { ...x, what: x.ok ? `${x.what} ${TPDB_FROM[st.tpdbFrom] || ""}` : x.what, state: x.ok ? "Key set" : "No key" };
-      return { ...x, state: x.ok ? "Ready" : x.optional ? "Optional" : "Not set up" };
+      if (x.k === "tpdb") return { ...x, what: x.ok ? `${x.what} ${TPDB_FROM[st.tpdbFrom] || ""}` : x.what, state: x.ok ? uiText("Key set", "Clé configurée") : uiText("No key", "Clé absente") };
+      return { ...x, state: x.ok ? uiText("Ready", "Prêt") : x.optional ? uiText("Optional", "Facultatif") : uiText("Not set up", "Non configuré") };
     });
   }
   // 1.9.4 (plan 2026-12-05): the tab is Settings: the .yml's settings (SETTINGS) first, then the default options
   // that were in the Settings card the header's button opened (that button and card are gone), then the sources.
   function renderSources() {
     const items = sourceItems(), scr = (S.setup && S.setup.scrapers) || [];
-    return `<div data-sxs-host>${SETTINGS.html()}</div>
+    return `<div class="mv-card mv-line"><label>${uiText("Movies Toolkit shortcut in this browser", "Accès à Movies Toolkit dans ce navigateur")} <select data-nav-place>${[["menu",uiText("Main menu", "Menu principal")],["bar",uiText("Top bar", "Barre supérieure")],["off",uiText("Hidden", "Masqué")]].map(([v,t])=>'<option value="'+v+'" '+(filmPlace()===v?'selected':'')+'>'+t+'</option>').join("")}</select></label></div><div data-sxs-host>${SETTINGS.html()}</div>
       ${defaultsCard()}
-      <div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">Sources</b><span class="mv-muted">${items.filter((x) => x.ok).length} of ${items.length} ready</span></div>
-      <div class="mv-intro">What Movies Toolkit looks movies up with.</div>
+      <div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">Sources</b><span class="mv-muted">${items.filter((x) => x.ok).length}/${items.length} ${uiText("ready","disponibles")}</span></div>
+      <div class="mv-intro">${uiText("What Movies Toolkit looks movies up with.", "Sources utilisées par Movies Toolkit.")}</div>
       <div class="mv-srcs">${items.map((x) => `<div class="mv-src1${x.ok ? " ok" : ""}"><div class="mv-ch"><span class="mv-dot"></span><b>${esc(x.name)}</b>
           <span class="mv-muted">${esc(x.state)}</span></div>
-        <div class="mv-muted">${esc(x.what)}</div>${x.ok ? "" : `<div class="mv-note">${esc(x.fix)}</div>${x.go ? `<a class="mv-link" href="${x.go}" data-go="${x.go}">Open Stash's settings</a>` : ""}`}</div>`).join("")}</div>
-      <div class="mv-note">After a change in Stash's settings, press Read again.</div></div>
-      <div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">Movie scrapers in your Stash</b><span class="mv-muted">${plural(scr.length, "scraper")}</span></div>
+        <div class="mv-muted">${esc(x.what)}</div>${x.ok ? "" : `<div class="mv-note">${esc(x.fix)}</div>${x.go ? `<a class="mv-link" href="${x.go}" data-go="${x.go}">${uiText("Open Stash's settings", "Ouvrir les paramètres Stash")}</a>` : ""}`}</div>`).join("")}</div>
+      <div class="mv-note">${uiText("After a change in Stash's settings, press Read again.", "Après toute modification des paramètres Stash, actualise la page.")}</div></div>
+      <div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">${uiText("Movie scrapers in your Stash", "Scrapers de films dans Stash")}</b><span class="mv-muted">${plural(scr.length, "scraper")}</span></div>
         ${scr.length ? scr.map((s) => { const sites = scraperSites(s), urls = s.urls || [];
           return `<div class="mv-srow"><span class="mv-sname">${esc(s.name || s.id)}</span>
-            <span class="mv-muted">${sites.length ? `reads ${esc(sites.join(" and "))} links` : "not used: no IAFD, data18 or Adult Empire links"}${urls.length ? ` · ${esc(urls.slice(0, 3).join(", "))}${urls.length > 3 ? ` and ${fmtN(urls.length - 3)} more` : ""}` : ""}</span></div>`; }).join("")
+            <span class="mv-muted">${sites.length ? `reads ${esc(sites.join(" and "))} links` : uiText("not used: no IAFD, data18 or Adult Empire links", "inutilisé : aucun lien IAFD, data18 ou Adult Empire")}${urls.length ? ` · ${esc(urls.slice(0, 3).join(", "))}${urls.length > 3 ? ` and ${fmtN(urls.length - 3)} more` : ""}` : ""}</span></div>`; }).join("")
           : `<div class="mv-note">None yet. Settings > Metadata Providers > Available Scrapers has them; “AdultEmpire” is the one to start with.</div>`}
-        <div class="mv-note">A movie link on a scene is read with the scraper that knows its site. ThePornDB and the search by name go through the server part.</div></div>`;
+        <div class="mv-note">${uiText("A movie link on a scene is read with the scraper that knows its site. ThePornDB and the search by name go through the server part.", "Le scraper du site lit les liens présents sur les scènes. ThePornDB et les recherches par nom passent par le serveur.")}</div></div>`;
   }
 
   // ── Default options when making movies (on the Settings tab) ───────────
@@ -2543,32 +3067,33 @@
   // C key and its ThePornDB key box are the cards at the top of the tab now (SETTINGS), the same stored keys.
   function defaultsCard() {
     const D = S.defaults;
-    return `<div class="mv-card mv-settings"><div class="mv-ch"><b role="heading" aria-level="2">Default options when making movies</b></div>
+    return `<div class="mv-card mv-settings"><div class="mv-ch"><b role="heading" aria-level="2">${uiText("Default options when making movies", "Options par défaut à la création de films")}</b></div>
       <div class="mv-opts">
-        ${tog("def.fillScenes", D.fillScenes, "Fill empty scene details")}
-        ${tog("def.movieTags", D.movieTags, "Add the movie's tags to scenes")}
-        ${tog("def.scrapeScenes", D.scrapeScenes, "Scrape each scene")}
-        ${tog("def.makeStudios", D.makeStudios, "Add missing studios")}
+        ${tog("def.fillScenes", D.fillScenes, uiText("Fill empty scene details", "Compléter les champs vides des scènes"))}
+        ${tog("def.movieTags", D.movieTags, uiText("Add the movie's tags to scenes", "Ajouter les étiquettes du film aux scènes"))}
+        ${tog("def.scrapeScenes", D.scrapeScenes, uiText("Scrape each scene", "Récupérer les métadonnées de chaque scène"))}
+        ${tog("def.makeStudios", D.makeStudios, uiText("Add verified studios only", "Ajouter uniquement les studios vérifiés"))}
       </div>
-      <div class="mv-note">${S.setup && S.setup.tpdbFrom === "stash" ? "ThePornDB: using the key from your Stash-box endpoints." : "Adding ThePornDB as a Stash-box endpoint also works for its key. It lets scenes link to ThePornDB."}</div></div>`;
+      <div class="mv-note">${S.setup && S.setup.tpdbFrom === "stash" ? uiText("ThePornDB: using the key from your Stash-box endpoints.", "ThePornDB utilise la clé de ton serveur Stash-box.") : uiText("Adding ThePornDB as a Stash-box endpoint also works for its key. It lets scenes link to ThePornDB.", "Tu peux aussi configurer ThePornDB comme serveur Stash-box pour utiliser sa clé et relier les scènes.")}</div></div>`;
   }
 
   // ── A run, while it goes and when it is over ────────────────────────────
   function scanCounts(R) {
     const c = (n, text, cls) => (n ? `<span class="mv-rc${cls ? ` ${cls}` : ""}"><b>${fmtN(n)}</b> ${text}</span>` : "");
-    return [c(R.found, "found", "mv-c-gr"), c(R.byname, "matched by name", "mv-c-bl"), c(R.pick, "need a pick", "mv-c-ye"), c(R.notfound, "not found"),
-      c(R.skipped, "scanned recently"), c(R.failed, "failed", "mv-c-re")].join("");
+    return [c(R.found, uiText("found", "trouvés"), "mv-c-gr"), c(R.byname, uiText("by title", "par titre"), "mv-c-bl"), c(R.pick, uiText("to review", "à départager"), "mv-c-ye"), c(R.notfound, "introuvables"),
+      c(R.skipped, uiText("already scanned", "déjà analysés")), c(R.failed, uiText("failures", "échecs"), "mv-c-re")].join("");
   }
   function runCard() {
     const R = S.run;
     if (!R) return "";
     if (R.kind === "scan" && R.finishedAt) {
+      if (!["find","history"].includes(S.tab)) return "";
       const fails = (R.results || []).filter((x) => x.status === "failed");
-      const how = R.lost ? "stopped unexpectedly" : R.stopped ? "stopped" : "finished";
-      return `<div class="mv-card mv-run mv-runend"><div class="mv-ch">${ic(R.lost ? "x" : "check")}<b>Scan: ${how}</b><span class="mv-muted">${esc(R.label)}</span>
-          <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="Dismiss">${ic("x")}</button></div>
-        <div class="mv-rcs">${scanCounts(R) || '<span class="mv-muted">Nothing scanned.</span>'}</div>
-        ${fails.length ? `<details class="mv-det"><summary>${plural(fails.length, "movie")} could not be looked up (scanned again next time)</summary>${fails.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}</div>`;
+      const how = R.lost ? "interrompue" : R.stopped ? uiText("stopped", "arrêtée") : uiText("completed", "terminée");
+      return `<div class="mv-card mv-run mv-runend"><div class="mv-ch">${ic(R.lost ? "x" : "check")}<b>${uiText("Scan", "Analyse")} ${how}</b><span class="mv-muted"></span>
+          <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="${uiText("Dismiss", "Fermer")}">${ic("x")}</button></div>
+        <div class="mv-rcs">${scanCounts(R) || `<span class="mv-muted">${uiText("No results.", "Aucun résultat.")}</span>`}</div>
+        ${fails.length ? `<details class="mv-det"><summary>${fails.length} ${uiText("searches to retry", "recherches à réessayer")}</summary>${fails.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}</div>`;
     }
     const n = R.done + R.skipped + R.failed;
     const pct = R.total ? Math.round((n / R.total) * 100) : 0;
@@ -2577,23 +3102,23 @@
     if (!R.finishedAt) {
       const left = n && R.startedAt ? Math.round(((Date.now() - R.startedAt) / n) * (R.total - n) / 60000) : null;
       return `<div class="mv-card mv-run"><div class="mv-ch"><b>${esc(R.label)} · ${fmtN(n)} of ${fmtN(R.total)}</b>
-          ${left != null ? `<span class="mv-muted">about ${left < 1 ? "a minute" : `${left} min`} left</span>` : ""}<span class="mv-grow"></span>
-          <button class="mv-btn mv-sm" data-act="stop" ${R.stopAsked ? "disabled" : ""}>${R.stopAsked ? "Stopping…" : "Stop"}</button></div>
+          ${left != null ? `<span class="mv-muted">about ${left < 1 ? uiText("a minute", "une minute") : `${left} min`} left</span>` : ""}<span class="mv-grow"></span>
+          <button class="mv-btn mv-sm" data-act="stop" ${R.stopAsked ? "disabled" : ""}>${R.stopAsked ? uiText("Stopping…", "Arrêt…") : uiText("Stop", "Arrêter")}</button></div>
         <div class="mv-track"><i style="width:${pct}%"></i></div>
-        <div class="mv-note">${R.now ? `Now: ${esc(R.now)} · ` : ""}${counts}</div>
-        <div class="mv-note">${R.here ? "<b>Running in this tab.</b> Closing it stops the run." : "Running in Stash's tasks. You can close the browser."}</div></div>`;
+        <div class="mv-note">${R.now ? `${uiText("Now:", "En cours :")} ${esc(R.now)} · ` : ""}${counts}</div>
+        <div class="mv-note">${R.here ? `<b>${uiText("Running in this tab.", "Exécution dans cet onglet.")}</b> ${uiText("Closing it stops the run.", "Fermer cet onglet arrête le traitement.")}` : uiText("Running in Stash's tasks. You can close the browser.", "Tâche Stash en cours. Tu peux fermer le navigateur.")}</div></div>`;
     }
     const picks = R.results.filter((x) => x.status === "skipped" && /pick/.test(x.why));
     const fails = R.results.filter((x) => x.status === "failed");
     const notes = R.results.filter((x) => x.status === "done" && x.why);
-    const how = R.lost ? "stopped unexpectedly" : R.stopped ? "stopped" : !R.done && (R.failed || R.skipped) ? "nothing done" : R.failed ? "finished, with problems" : "finished";
+    const how = R.lost ? uiText("stopped unexpectedly", "arrêt inattendu") : R.stopped ? "stopped" : !R.done && (R.failed || R.skipped) ? uiText("nothing done", "aucun changement") : R.failed ? uiText("finished, with problems", "terminé avec des erreurs") : "finished";
     // 1.8.0 (audit 2026-11-10): where the card says History can undo it, the Undo is right there (click again, as in History)
     const ub = R.done && R.batch && (S.log || []).some((b) => b.id === R.batch && !b.undone);
-    const undoBtn = ub ? ` <button class="mv-link" data-undo="${esc(R.batch)}">${S.armed === R.batch ? "Click again to undo" : "Undo"}</button>` : "";
+    const undoBtn = ub ? ` <button class="mv-link" data-undo="${esc(R.batch)}">${S.armed === R.batch ? uiText("Click again to undo", "Clique à nouveau pour annuler") : uiText("Undo", "Annuler")}</button>` : "";
     return `<div class="mv-card mv-run mv-runend"><div class="mv-ch">${ic(R.lost || (R.failed && !R.done) ? "x" : "check")}<b>${esc(R.label)}: ${how}</b>
-        <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="Dismiss">${ic("x")}</button></div>
+        <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="${uiText("Dismiss", "Fermer")}">${ic("x")}</button></div>
       <div class="mv-note">${counts}${R.lost ? `. The task stopped. What was done is kept.${undoBtn}` : R.done ? `. History can undo it.${undoBtn}` : ". Nothing changed."}</div>
-      ${picks.length ? `<div class="mv-line">${plural(picks.length, "movie")} need your pick. <button class="mv-btn mv-sm" data-act="showpicks">Show them</button></div>` : ""}
+      ${picks.length ? `<div class="mv-line">${plural(picks.length, "movie")} ${uiText("need your pick.", "à départager.")} <button class="mv-btn mv-sm" data-act="showpicks">${uiText("Show them", "Voir la liste")}</button></div>` : ""}
       ${fails.length ? `<details class="mv-det"><summary>${plural(fails.length, "movie")} failed</summary>${fails.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}
       ${notes.length ? `<details class="mv-det"><summary>${plural(notes.length, "note")}</summary>${notes.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}</div>`;
   }
@@ -2616,17 +3141,17 @@
     for (const c of list) { const k = pileOf(statusOf(c)); if (k in n) n[k] += 1; }
     const chip = (k, text, cls) => (n[k] ? `<span class="mv-rc${cls ? ` ${cls}` : ""}"><b>${fmtN(n[k])}</b> ${text}</span>` : "");
     const ok = list.length && serverScan() && !runActive();
-    const title = again ? "Scan again" : "Scan for movies";
+    const title = again ? uiText("Scan again", "Relancer l’analyse") : uiText("Scan for movies", "Rechercher des films");
     return `<div class="mv-veil" data-act="veilclose"></div><div class="mv-sheet" role="dialog" aria-modal="true" aria-label="${title}">
-      <div class="mv-ch"><b>${title}</b><span class="mv-grow"></span><button class="mv-x" data-act="closesheet" aria-label="Close">${ic("x")}</button></div>
-      <div class="mv-intro">${again ? `Every movie Find lists is looked up again, also the ones scanned before: ${plural(list.length, "movie")}.`
-        : `${plural(list.length, "movie")} ${mode === "todo" ? "not scanned yet " : ""}${list.length === 1 ? "is" : "are"} looked up.`}
-        For each: the links on its scenes with your movie scrapers${S.setup && S.setup.tpdbKey ? ", ThePornDB" : ""}, then a search by name. It only reads: nothing is made.</div>
-      ${again ? `<div class="mv-rcs">${chip("ready", "ready now", "mv-c-gr")}${chip("pick", "need a pick", "mv-c-ye")}${chip("notfound", "not found")}${chip("todo", "not scanned")}</div>` : ""}
-      <div class="mv-note">${esc(fmtMins(scanSecs(list.length)))}, as a Stash task: you can close the browser. Stop is on Find.</div>
-      <div class="mv-sbtns"><button class="mv-btn mv-pri mv-big" data-act="scango" ${ok ? "" : "disabled"}>${ic("search")} Scan ${plural(list.length, "movie")}</button>
-        <button class="mv-btn" data-act="closesheet">Cancel</button></div>
-      ${runActive() ? `<div class="mv-note mv-warnt">Another background job is running: one at a time.</div>` : ""}</div>`;
+      <div class="mv-ch"><b>${title}</b><span class="mv-grow"></span><button class="mv-x" data-act="closesheet" aria-label="${uiText("Close", "Fermer")}">${ic("x")}</button></div>
+      <div class="mv-intro">${again ? `${uiText("Every movie Find lists is looked up again, also the ones scanned before:", "Tous les films de la liste seront analysés à nouveau :")} ${plural(list.length, "movie")}.`
+        : `${plural(list.length, "movie")} ${mode === "todo" ? uiText("not scanned yet ", "pas encore analysés ") : ""}${list.length === 1 ? "is" : "are"} ${uiText("looked up.", "recherchés.")}`}
+        ${uiText("For each: the links on its scenes with your movie scrapers", "Pour chaque film, lecture des liens avec les scrapers")}${S.setup && S.setup.tpdbKey ? ", ThePornDB" : ""}${uiText(", then a search by name. It only reads: nothing is made.", ", puis recherche par nom. Lecture seule, sans création.")}</div>
+      ${again ? `<div class="mv-rcs">${chip("ready", uiText("ready now", "prêts maintenant"), "mv-c-gr")}${chip("pick", uiText("need a pick", "à départager"), "mv-c-ye")}${chip("notfound", uiText("not found", "introuvables"))}${chip("todo", uiText("not scanned", "non analysés"))}</div>` : ""}
+      <div class="mv-note">${esc(fmtMins(scanSecs(list.length)))}${uiText(", as a Stash task: you can close the browser. Stop is on Find.", ", en tâche Stash. Tu peux fermer le navigateur ou arrêter depuis Identifier.")}</div>
+      <div class="mv-sbtns"><button class="mv-btn mv-pri mv-big" data-act="scango" ${ok ? "" : "disabled"}>${ic("search")} ${uiText("Scan", "Analyser")} ${plural(list.length, "movie")}</button>
+        <button class="mv-btn" data-act="closesheet">${uiText("Cancel", "Annuler")}</button></div>
+      ${runActive() ? `<div class="mv-note mv-warnt">${uiText("Another background job is running: one at a time.", "Une autre tâche est en cours. Attends sa fin.")}</div>` : ""}</div>`;
   }
   function sheetHtml() {
     if (S.sheet.kind === "scan") return scanSheetHtml();
@@ -2639,36 +3164,36 @@
     const ready = S.sheet.ready ? allCands().filter((c) => S.sheet.keys.includes(c.key)) : null;
     const rowsHtml = ready ? `<div class="mv-fbl">${ready.map((c) => {
       const r = S.look.get(c.key) || {}, on = !S.sheet.off.has(c.key);
-      const name = (r.scraped && r.scraped.name) || (r.movie && r.movie.title) || c.title;
-      const src = r.pick && r.pick.auto ? `${SRC_NAME[(movieKeyOf(r.pick.url) || {}).src] || "by name"} · ${Math.round((r.pick.score || 0) * 100)}%` : r.scraped ? "its link" : r.movie ? "ThePornDB" : "";
-      return `<div class="mv-fbr${on ? "" : " off"}"><button class="mv-box" data-sheetoff="${esc(c.key)}" aria-label="${on ? "Untick" : "Tick"}">${on ? ic("check") : ""}</button>
-        <div class="mv-cmain"><div class="mv-fname">${esc(name)}</div><div class="mv-csub">${plural(c.scenes.length, "scene")}${src ? ` · ${esc(src)}` : ""}${c.group ? ` · adds to your ${esc(c.group.name)}` : ""}
-          ${c.byName ? ` · <span class="mv-c-ye">grouped by file name only: check these are one movie</span>` : ""}</div></div></div>`;
+      const name = editionData(c,r).d.name;
+      const src = r.pick && r.pick.auto ? `${SRC_NAME[(movieKeyOf(r.pick.url) || {}).src] || uiText("by name", "par nom")} · ${Math.round((r.pick.score || 0) * 100)}%` : r.scraped ? uiText("its link", "son lien") : r.movie ? "ThePornDB" : "";
+      return `<div class="mv-fbr${on ? "" : " off"}"><button class="mv-box" data-sheetoff="${esc(c.key)}" aria-label="${on ? uiText("Untick", "Décocher") : uiText("Tick", "Cocher")}">${on ? ic("check") : ""}</button>
+        <div class="mv-cmain"><div class="mv-fname">${esc(name)}</div><div class="mv-csub">${plural(c.scenes.length, "scene")}${src ? ` · ${esc(src)}` : ""}${c.group ? ` ${uiText("· adds to your", "· ajoute à")} ${esc(c.group.name)}` : ""}
+          ${c.byName ? ` · <span class="mv-c-ye">${uiText("grouped by file name only: check these are one movie", "regroupement par nom de fichier uniquement. Vérifie le film.")}</span>` : ""}</div></div></div>`;
     }).join("")}</div>` : "";
-    return `<div class="mv-veil" data-act="veilclose"></div><div class="mv-sheet${ready ? " mv-wide" : ""}" role="dialog" aria-modal="true" aria-label="${make ? "Make movies" : "Fill in movies"}">
-      <div class="mv-ch"><b>${ready ? "Make the ready movies" : make ? `Make ${plural(items.length, "movie")}` : `Fill in ${plural(items.length, "movie")}`}</b><span class="mv-grow"></span>
-        <button class="mv-x" data-act="closesheet" aria-label="Close">${ic("x")}</button></div>
-      <div class="mv-intro">${make ? "Each movie gets its cover and details. Its scenes go in, numbered."
-        : "Each movie gets only what it is missing. Nothing you set is replaced."}
-        ${ready ? "Untick any that look wrong. History can undo it." : "Unclear matches are skipped for you to pick."}</div>
+    return `<div class="mv-veil" data-act="veilclose"></div><div class="mv-sheet${ready ? " mv-wide" : ""}" role="dialog" aria-modal="true" aria-label="${make ? uiText("Make movies", "Créer les films") : uiText("Fill in movies", "Compléter les films")}">
+      <div class="mv-ch"><b>${ready ? uiText("Make the ready movies", "Créer les films prêts") : make ? `${uiText("Make", "Créer")} ${plural(items.length, "movie")}` : `${uiText("Fill in", "Compléter")} ${plural(items.length, "movie")}`}</b><span class="mv-grow"></span>
+        <button class="mv-x" data-act="closesheet" aria-label="${uiText("Close", "Fermer")}">${ic("x")}</button></div>
+      <div class="mv-intro">${make ? uiText("Each movie gets its cover and details. Its scenes go in, numbered.", "Chaque film reçoit sa jaquette, ses informations et ses scènes numérotées.")
+        : uiText("Each movie gets only what it is missing. Nothing you set is replaced.", "Seuls les champs vides seront complétés. Les valeurs existantes sont conservées.")}
+        ${ready ? uiText("Untick any that look wrong. History can undo it.", "Décoche les erreurs. Annulation possible dans Historique.") : uiText("Unclear matches are skipped for you to pick.", "Les correspondances incertaines restent à vérifier.")}</div>
       ${rowsHtml}
-      <div class="mv-sh">The ${plural(scenes, "scene")} in ${items.length === 1 ? "it" : "them"}</div>
+      <div class="mv-sh">${uiText("The", "Les")} ${plural(scenes, "scene")} in ${items.length === 1 ? "it" : "them"}</div>
       <div class="mv-opts mv-col">
-        ${tog("opt.fillScenes", O.fillScenes, "Fill empty studio, date and director")}
-        ${tog("opt.movieTags", O.movieTags, "Add the movie's tags")}
-        ${tog("opt.scrapeScenes", O.scrapeScenes && tp, "Scrape each scene", !tp)}
-        <div class="mv-note">${tp ? "From ThePornDB: title, description, performers, tags. Only adds, never removes." : "Scraping needs ThePornDB (see Settings)."}</div>
+        ${tog("opt.fillScenes", O.fillScenes, uiText("Fill empty studio, date and director", "Compléter le studio, la date et la réalisation"))}
+        ${tog("opt.movieTags", O.movieTags, uiText("Add the movie's tags", "Ajouter les étiquettes du film"))}
+        ${tog("opt.scrapeScenes", O.scrapeScenes && tp, uiText("Scrape each scene", "Récupérer les métadonnées de chaque scène"), !tp)}
+        <div class="mv-note">${tp ? uiText("From ThePornDB: title, description, performers, tags. Only adds, never removes.", "Depuis ThePornDB, ajoute titre, résumé, interprètes et étiquettes sans suppression.") : uiText("Scraping needs ThePornDB (see Settings).", "ThePornDB est nécessaire. Voir les réglages.")}</div>
       </div>
       <div class="mv-sh">Studios</div>
-      <div class="mv-opts mv-col">${tog("opt.makeStudios", O.makeStudios, "Add missing studios")}
-        <div class="mv-note">Off: unknown studios are left out.</div></div>
-      <div class="mv-note">About ${mins} min. You can undo it in History.</div>
+      <div class="mv-opts mv-col">${tog("opt.makeStudios", O.makeStudios, uiText("Add verified studios only", "Ajouter uniquement les studios vérifiés"))}
+        <div class="mv-note">${uiText("Off: unknown studios are left out.", "Désactivé, les studios inconnus sont ignorés.")}</div></div>
+      <div class="mv-note">${uiText("About", "Environ")} ${mins} ${uiText("min. You can undo it in History.", "min. Annulation possible dans Historique.")}</div>
       <div class="mv-runways">
-        <button class="mv-way mv-pri" data-act="runbg" ${items.length && !runActive() ? "" : "disabled"}>${ic("play")}<b>Run in the background</b>
-          <span>A Stash task: it keeps going if you close the browser.</span></button>
-        <button class="mv-way" data-act="runhere" ${items.length && !runActive() ? "" : "disabled"}>${ic("play")}<b>${make ? "Make" : "Fill in"} here</b>
-          <span>In this tab. Closing it stops the run.</span></button></div>
-      ${runActive() ? `<div class="mv-note mv-warnt">Another background job is running: one at a time.</div>` : ""}</div>`;
+        <button class="mv-way mv-pri" data-act="runbg" ${items.length && !runActive() ? "" : "disabled"}>${ic("play")}<b>${uiText("Run in the background", "Exécuter en arrière-plan")}</b>
+          <span>${uiText("A Stash task: it keeps going if you close the browser.", "Une tâche Stash continue même si tu fermes le navigateur.")}</span></button>
+        <button class="mv-way" data-act="runhere" ${items.length && !runActive() ? "" : "disabled"}>${ic("play")}<b>${make ? uiText("Make", "Créer") : uiText("Fill in", "Compléter")} here</b>
+          <span>${uiText("In this tab. Closing it stops the run.", "Dans cet onglet. Sa fermeture interrompt le traitement.")}</span></button></div>
+      ${runActive() ? `<div class="mv-note mv-warnt">${uiText("Another background job is running: one at a time.", "Une autre tâche est en cours. Attends sa fin.")}</div>` : ""}</div>`;
   }
   // `from`: a selector for the button that opened it; the focus goes back
   // there when the user closes the sheet (THEME: sheets)
@@ -2701,7 +3226,7 @@
     const items = sheetItems(), kind = S.sheet.kind, opts = { ...S.sheet.opts, scrapeScenes: S.sheet.opts.scrapeScenes && !!(S.setup && S.setup.tpdbKey) };
     const jobs = items.map((c) => jobFor(c, kind));
     if (!items.length) return;
-    const label = kind === "make" ? `Making ${plural(items.length, "movie")}` : `Filling in ${plural(items.length, "movie")}`;
+    const label = kind === "make" ? `${uiText("Making", "Création")} ${plural(items.length, "movie")}` : `${uiText("Filling in", "Complément")} ${plural(items.length, "movie")}`;
     // returned so the hub's quick action can wait for the start
     return where === "bg" ? runBackground(kind, jobs, opts, label) : runHere(kind, jobs, opts, label);
   }
@@ -2715,8 +3240,8 @@
   // Where a movie stands, in words a newcomer reads at a glance.
   const statusOf = (c) => statusFor(c, S.look.get(c.key), S.pickKeys.has(c.key));
   const STATUS = {
-    found: ["Found", "gr"], byname: ["Matched by name", "bl"], pick: ["Needs a pick", "ye"], notfound: ["Not found", "tx2"],
-    linked: ["Not scanned", "tx2"], names: ["Not scanned", "tx2"], done: ["Done", "gr"],
+    found: [uiText("Found", "Trouvé"), "gr"], byname: [uiText("Matched by name", "Identifié par nom"), "bl"], pick: [uiText("Needs a pick", "À départager"), "ye"], notfound: [uiText("Not found", "Introuvable"), "tx2"],
+    linked: [uiText("Not scanned", "Non analysé"), "tx2"], names: [uiText("Not scanned", "Non analysé"), "tx2"], done: [uiText("Done", "Terminé"), "gr"],
   };
   // A pill's text in the hue's text token (4.5:1 on the theme's panels);
   // the plain yellow and cyan are 3:1 or so in light themes (2026-10-20
@@ -2728,8 +3253,8 @@
     const pct = s === "byname" && r && r.pick ? ` ${Math.round(r.pick.score * 100)}%` : "";
     return `<span class="mv-st" style="--c:var(--${txCol(col)})">${label}${pct}</span>`;
   }
-  const FILTERS = [["all", "All"], ["ready", "Ready"], ["pick", "Needs a pick"], ["notfound", "Not found"], ["todo", "Not scanned"],
-    ["add", "Adds to a movie"], ["full", "Whole movies"]];
+  const FILTERS = () => [["all", uiText("All", "Tous")], ["ready", uiText("Ready", "Prêt")], ["pick", uiText("Needs a pick", "À départager")], ["notfound", uiText("Not found", "Introuvable")], ["todo", uiText("Not scanned", "Non analysé")],
+    ["add", uiText("Adds to a movie", "Ajout à un film")], ["full", uiText("Whole movies", "Films complets")]];
   function hitFor(c, f) {
     if (f === "all") return true;
     if (f === "ready" || f === "todo") return pileOf(statusOf(c)) === f;
@@ -2739,18 +3264,18 @@
   const filterHit = (c) => hitFor(c, S.filter);
   const pileList = (k) => (S.cands || []).filter((c) => visible(c) && pileOf(statusOf(c)) === k);
 
-  const STEPS = [["scan", "Scan"], ["review", "Review"], ["done", "Done"]];
+  const STEPS = () => [["scan", uiText("Scan", "Analyser")], ["review", uiText("Review", "Vérifier")], ["done", uiText("Done", "Terminé")]];
   // 1.5.4: the steps are buttons, as in Performers Toolkit 0.16.1 (user: "I
   // can not navigate back to Scan"). Scan is always open, Review once some
   // movie was scanned, Done only when there really is nothing left; the
   // step shown is the one picked until a new scan starts (S.flowView), else
   // the one the counts say.
-  const stepsHtml = (at, ok) => `<div class="mv-steps" role="tablist">${STEPS.map(([k, l], i) => `<button type="button" role="tab" aria-selected="${k === at}" class="mv-step${k === at ? " on" : STEPS.findIndex((x) => x[0] === at) > i ? " past" : ""}" data-act="flowstep" data-step="${k}" ${ok[k] ? "" : "disabled"}><b>${i + 1}</b>${l}</button>`).join("")}</div>`;
-  const bgLine = () => `<div class="mv-note mv-bgline">${ic("clock")}<span>Three jobs run in the background as Stash tasks, one at a time, so you can close the browser: <b>the scan</b> (it only reads),
-    <b>making the ready movies</b> and <b>filling in your movies</b> (they write; History can undo them). Everything else happens here, after a look.</span></div>`;
+  const stepsHtml = (at, ok) => `<div class="mv-steps" role="tablist">${STEPS().map(([k, l], i) => `<button type="button" role="tab" aria-selected="${k === at}" class="mv-step${k === at ? " on" : STEPS().findIndex((x) => x[0] === at) > i ? " past" : ""}" data-act="flowstep" data-step="${k}" ${ok[k] ? "" : "disabled"}><b>${i + 1}</b>${l}</button>`).join("")}</div>`;
+  const bgLine = () => `<div class="mv-note mv-bgline">${ic("clock")}<span>${uiText("Three jobs run in the background as Stash tasks, one at a time, so you can close the browser:", "Trois traitements peuvent tourner en arrière-plan via Stash, un à la fois. Tu peux fermer le navigateur :")} <b>${uiText("the scan", "l’analyse")}</b> ${uiText("(it only reads),", "(lecture seule),")}
+    <b>${uiText("making the ready movies", "la création des films prêts")}</b> and <b>${uiText("filling in your movies", "le complément des fiches")}</b> ${uiText("(they write; History can undo them). Everything else happens here, after a look.", "(écriture avec annulation dans Historique). Le reste attend ta vérification.")}</span></div>`;
   // rough: ThePornDB has answered in 10-20 s a request lately
   const scanSecs = (n) => n * (4 + (S.setup && S.setup.tpdbKey ? 10 : 0));
-  const fmtMins = (secs) => { const m = Math.round(secs / 60); return m < 2 ? "about a minute" : m < 60 ? `about ${m} min` : `about ${Math.floor(m / 60)} h${m % 60 >= 10 && m < 600 ? ` ${Math.round((m % 60) / 10) * 10} min` : ""}`; };
+  const fmtMins = (secs) => { const m = Math.round(secs / 60); return m < 2 ? uiText("about a minute", "environ une minute") : m < 60 ? `about ${m} min` : `about ${Math.floor(m / 60)} h${m % 60 >= 10 && m < 600 ? ` ${Math.round((m % 60) / 10) * 10} min` : ""}`; };
   function flowHtml() {
     const vis = S.cands.filter(visible);
     const n = { ready: 0, pick: 0, notfound: 0, todo: 0 };
@@ -2762,60 +3287,58 @@
     // a scan started anywhere (another tab) ends the picked view too
     if (scanning) S.flowView = null;
     const step = !scanning && S.flowView && ok[S.flowView] ? S.flowView : auto;
-    const back = step !== auto && auto !== "scan" ? `<button class="mv-link" data-act="flowstep" data-step="${auto}">Back to ${auto === "review" ? "the review" : "Done"}</button>` : "";
+    const back = step !== auto && auto !== "scan" ? `<button class="mv-link" data-act="flowstep" data-step="${auto}">${uiText("Back to", "Retour à")} ${auto === "review" ? uiText("the review", "la vérification") : uiText("Done", "Terminé")}</button>` : "";
     const job = R && !scanning ? `<div data-a="run">${runCard()}</div>` : "";
     const card = (title, body) => `<div class="mv-card mv-flow">${stepsHtml(step, ok)}<div class="mv-flowt" role="heading" aria-level="2">${title}</div>${job}${body}${bgLine()}</div>`;
     const row = (head, sub, btn, small) => `<div class="mv-frow${small ? " mv-fsub" : ""}"><div class="mv-cmain">${head}<span class="mv-muted">${sub}</span></div>${btn}</div>`;
     const canScan = serverScan() && !runActive();
-    const warn = S.server && S.server.ok && !serverScan() ? `<div class="mv-note mv-warnt">The scan needs the server part ${SCAN_MIN} (yours is ${esc(S.server.version || "older")}): Settings > Plugins, update Movies Toolkit, Reload plugins.</div>` : "";
+    const warn = S.server && S.server.ok && !serverScan() ? `<div class="mv-note mv-warnt">${uiText("The scan needs the server part", "L’analyse nécessite le serveur")} ${SCAN_MIN} ${uiText("(yours is", "(ta version est")} ${esc(S.server.version || "older")}): Settings > ${uiText("Plugins, update Movies Toolkit, Reload plugins.", "Plugins, mettre à jour Movies Toolkit, recharger les plugins.")}</div>` : "";
     if (scanning) {
       const pct = R.total ? Math.round((R.done / R.total) * 100) : 0;
       const did = R.done - (R.skipped || 0);
       const left = did > 2 && R.startedAt ? (((Date.now() - R.startedAt) / did) * (R.total - R.done)) / 1000 : null;
-      return card(`${spin}Scanning ${plural(R.total, "movie")}`, `<div class="mv-track"><i style="width:${pct}%"></i></div>
-        <div class="mv-line">${fmtN(R.done)} of ${fmtN(R.total)}${left != null ? ` · ${esc(fmtMins(left))} left` : ""}${R.now ? ` · now ${esc(R.now)}` : ""}<span class="mv-grow"></span>
-          <button class="mv-btn mv-sm" data-act="stop" ${R.stopAsked ? "disabled" : ""}>${R.stopAsked ? "Stopping…" : "Stop"}</button></div>
+      return card(`${spin}${uiText("Scanning", "Analyse")} ${plural(R.total, "movie")}`, `<div class="mv-track"><i style="width:${pct}%"></i></div>
+        <div class="mv-line">${fmtN(R.done)} of ${fmtN(R.total)}${left != null ? ` · ${esc(fmtMins(left))} left` : ""}${R.now ? ` ${uiText("· now", "· en cours")} ${esc(R.now)}` : ""}<span class="mv-grow"></span>
+          <button class="mv-btn mv-sm" data-act="stop" ${R.stopAsked ? "disabled" : ""}>${R.stopAsked ? uiText("Stopping…", "Arrêt…") : uiText("Stop", "Arrêter")}</button></div>
         <div class="mv-rcs">${scanCounts(R)}</div>
-        <div class="mv-intro">It runs in Stash's tasks: you can close the browser and come back. The piles fill in as it goes.</div>`);
+        <div class="mv-intro">${uiText("It runs in Stash's tasks: you can close the browser and come back. The piles fill in as it goes.", "La tâche Stash continue après fermeture du navigateur. Les résultats arrivent progressivement.")}</div>`);
     }
     if (step === "scan") {
-      return card("Scan for movies", `<div class="mv-intro">Your scenes point at ${plural(n.todo, "movie")}: by movie links on them and by file names like “Movie - Scene 3”.
-          The scan looks each one up: the links with your movie scrapers (Adult Empire and others)${S.setup && S.setup.tpdbKey ? ", ThePornDB" : ""}, then a search by name.
-          Then it sorts every movie into <b>ready</b>, <b>needs a pick</b> and <b>not found</b>. It only reads: nothing is made.</div>
-        <div class="mv-line">${auto === "scan" ? `<button class="mv-btn mv-pri mv-big" data-act="scan" ${canScan ? "" : "disabled"}>${ic("search")} Scan ${plural(n.todo, "movie")}…</button>
+      return card(uiText("Scan for movies", "Rechercher des films"), `<div class="mv-intro">${uiText("Your scenes point at", "Tes scènes renvoient à")} ${plural(n.todo,"movie")}. ${uiText("The scan checks movie links and file names, then searches by name. It creates nothing. Review ready, uncertain and missing matches separately.","L’analyse consulte les liens et noms de fichiers puis cherche par titre. Aucune création. Vérifie séparément les résultats prêts, ambigus ou introuvables.")}</div>
+        <div class="mv-line">${auto === "scan" ? `<button class="mv-btn mv-pri mv-big" data-act="scan" ${canScan ? "" : "disabled"}>${ic("search")} ${uiText("Scan", "Analyser")} ${plural(n.todo, "movie")}…</button>
           <span class="mv-muted">${esc(fmtMins(scanSecs(n.todo)))}</span>`
-          : `${n.todo ? `<button class="mv-btn mv-pri mv-big" data-act="scantodo" ${canScan ? "" : "disabled"}>${ic("search")} Scan ${plural(n.todo, "movie")} not scanned…</button>` : ""}
-          <button class="${n.todo ? "mv-link" : "mv-btn mv-pri mv-big"}" data-act="rescan" ${canScan ? "" : "disabled"}>${n.todo ? "" : `${ic("search")} `}Scan all ${plural(vis.length, "movie")} again…</button>`}${back ? `<span class="mv-grow"></span>${back}` : ""}</div>${warn}
-        <div class="mv-note">Or look at them one by one without a scan: open a movie below (it is looked up as you open it).</div>`);
+          : `${n.todo ? `<button class="mv-btn mv-pri mv-big" data-act="scantodo" ${canScan ? "" : "disabled"}>${ic("search")} ${uiText("Scan", "Analyser")} ${plural(n.todo, "movie")} ${uiText("not scanned…", "non analysés…")}</button>` : ""}
+          <button class="${n.todo ? "mv-link" : "mv-btn mv-pri mv-big"}" data-act="rescan" ${canScan ? "" : "disabled"}>${n.todo ? "" : `${ic("search")} `}${uiText("Scan all", "Tout analyser")} ${plural(vis.length, "movie")} ${uiText("again…", "à nouveau…")}</button>`}${back ? `<span class="mv-grow"></span>${back}` : ""}</div>${warn}
+        <div class="mv-note">${uiText("Or look at them one by one without a scan: open a movie below (it is looked up as you open it).", "Tu peux aussi ouvrir chaque fiche pour lancer une recherche individuelle.")}</div>`);
     }
     if (step === "review") {
       const prim = flowPrimary(n);
       const pri = (k) => (prim === k ? " mv-pri" : "");
       const rows = [
-        n.ready ? row(`<b class="mv-c-gr">${plural(n.ready, "movie")} ready to make in one go</b>`,
-          "Found through a link on its scenes, ThePornDB, or a clear match by name. You see the list first; untick any.",
-          `<button class="mv-btn${pri("ready")} mv-big" data-act="readysheet" ${writing ? "disabled" : ""}>${ic("check")} Make ${fmtN(n.ready)}…</button>`) : "",
-        n.pick ? row(`<b class="mv-c-ye">${fmtN(n.pick)} need a pick</b>`,
-          "The search found a few that are close. Pick the right one; it is then ready.",
-          `<button class="mv-btn${pri("pick")} mv-big" data-act="reviewpick">${ic("play")} Review ${fmtN(n.pick)}</button>`) : "",
-        n.notfound ? row(`<b>${fmtN(n.notfound)} not found</b>`,
-          "No link on their scenes could be read and a search by name found nothing. Made anyway, a movie gets only its title and links; or open it and look it up again later.",
-          `<button class="mv-link" data-filter="notfound">Show them</button>`, true) : "",
-        n.todo ? row(`<b>${fmtN(n.todo)} not scanned yet</b>`, "New movies in your scenes, or a scan that was stopped.",
-          prim === "scan" ? `<button class="mv-btn mv-pri mv-big" data-act="scantodo" ${canScan ? "" : "disabled"}>${ic("search")} Scan ${fmtN(n.todo)}…</button>`
-            : `<button class="mv-link" data-act="scantodo" ${canScan ? "" : "disabled"}>Scan them…</button>`, prim !== "scan") : ""].join("");
-      return card("Review what the scan found", `${rows ? `<div class="mv-frows">${rows}</div>` : `<div class="mv-intro">Nothing is left to review.</div>`}${warn}`);
+        n.ready ? row(`<b class="mv-c-gr">${plural(n.ready, "movie")} ${uiText("ready to make in one go", "prêts à créer ensemble")}</b>`,
+          uiText("Found through a link on its scenes, ThePornDB, or a clear match by name. You see the list first; untick any.", "Trouvés via un lien, ThePornDB ou un titre concordant. Décoche les propositions indésirables."),
+          `<button class="mv-btn${pri("ready")} mv-big" data-act="readysheet" ${writing ? "disabled" : ""}>${ic("check")} ${uiText("Make", "Créer")} ${fmtN(n.ready)}…</button>`) : "",
+        n.pick ? row(`<b class="mv-c-ye">${fmtN(n.pick)} ${uiText("need a pick", "à départager")}</b>`,
+          uiText("The search found a few that are close. Pick the right one; it is then ready.", "Plusieurs résultats proches. Choisis le bon pour préparer la création."),
+          `<button class="mv-btn${pri("pick")} mv-big" data-act="reviewpick">${ic("play")} ${uiText("Review", "Vérifier")} ${fmtN(n.pick)}</button>`) : "",
+        n.notfound ? row(`<b>${fmtN(n.notfound)} ${uiText("not found", "introuvables")}</b>`,
+          uiText("No link on their scenes could be read and a search by name found nothing. Made anyway, a movie gets only its title and links; or open it and look it up again later.", "Aucun lien lisible ni résultat par titre. Tu peux créer une fiche avec le titre et les liens ou réessayer plus tard."),
+          `<button class="mv-link" data-filter="notfound">${uiText("Show them", "Voir la liste")}</button>`, true) : "",
+        n.todo ? row(`<b>${fmtN(n.todo)} ${uiText("not scanned yet", "pas encore analysés")}</b>`, uiText("New movies in your scenes, or a scan that was stopped.", "Nouveaux films ou analyse interrompue."),
+          prim === "scan" ? `<button class="mv-btn mv-pri mv-big" data-act="scantodo" ${canScan ? "" : "disabled"}>${ic("search")} ${uiText("Scan", "Analyser")} ${fmtN(n.todo)}…</button>`
+            : `<button class="mv-link" data-act="scantodo" ${canScan ? "" : "disabled"}>${uiText("Scan them…", "Les analyser…")}</button>`, prim !== "scan") : ""].join("");
+      return card(uiText("Review what the scan found", "Vérifier les résultats"), `${rows ? `<div class="mv-frows">${rows}</div>` : `<div class="mv-intro">${uiText("Nothing is left to review.", "Vérification terminée.")}</div>`}${warn}`);
     }
     const files = chapterFiles();
     const gapsN = (S.groups || []).filter((g) => gaps(g).length).length;
-    return card("Done", `<div class="mv-intro">Every movie your scenes point at is made, or was not found. What is next:</div>
+    return card(uiText("Done", "Terminé"), `<div class="mv-intro">${uiText("Every movie your scenes point at is made, or was not found. What is next:", "Tous les films détectés sont créés ou introuvables. Étape suivante :")}</div>
       <div class="mv-frows">
-        ${n.notfound ? row(`<b>${fmtN(n.notfound)} not found</b>`, "Made anyway, a movie gets its title and links only.", `<button class="mv-link" data-filter="notfound">Show them</button>`, true) : ""}
-        ${row("<b>Chapters</b>", `${files.length ? `${plural(files.length, "whole-movie file")}: chapters` : "Chapters"} at each scene's start, from Adult Empire's scene times or ThePornDB.`,
-          `<button class="mv-btn mv-pri mv-big" data-tab="chapters">${ic("flag")} Open Chapters</button>`)}
-        ${row("<b>Your movies</b>", gapsN ? `${plural(gapsN, "movie")} missing a cover, date, studio or other details: Fill in finds them.` : "Covers, details and scene order for every movie you have.",
-          `<button class="mv-link" data-tab="movies">Open Your movies</button>`, true)}</div>
-      <div class="mv-line"><button class="mv-link" data-act="rescan" ${canScan ? "" : "disabled"}>Scan again…</button></div>`);
+        ${n.notfound ? row(`<b>${fmtN(n.notfound)} ${uiText("not found", "introuvables")}</b>`, uiText("Made anyway, a movie gets its title and links only.", "Seuls le titre et les liens seront enregistrés."), `<button class="mv-link" data-filter="notfound">${uiText("Show them", "Voir la liste")}</button>`, true) : ""}
+        ${row(`<b>${uiText("Chapters", "Chapitres")}</b>`, `${files.length ? `${plural(files.length, uiText("whole-movie file", "fichier de film complet"))}${uiText(": chapters", " : chapitres")}` : uiText("Chapters", "Chapitres")} ${uiText("at each scene's start, from Adult Empire's scene times or ThePornDB.", "au début de chaque scène, selon Adult Empire ou ThePornDB.")}`,
+          `<button class="mv-btn mv-pri mv-big" data-tab="chapters">${ic("flag")} ${uiText("Open Chapters", "Ouvrir Chapitres")}</button>`)}
+        ${row(`<b>${uiText("Your movies", "Tes films")}</b>`, gapsN ? `${plural(gapsN, "movie")} ${uiText("missing a cover, date, studio or other details: Fill in finds them.", "sans jaquette, date, studio ou autres données. Utilise Compléter.")}` : uiText("Covers, details and scene order for every movie you have.", "Jaquettes, informations et ordre des scènes de chaque film."),
+          `<button class="mv-link" data-tab="movies">${uiText("Open Your movies", "Ouvrir Compléter")}</button>`, true)}</div>
+      <div class="mv-line"><button class="mv-link" data-act="rescan" ${canScan ? "" : "disabled"}>${uiText("Scan again…", "Relancer l’analyse…")}</button></div>`);
   }
 
   // 1.8.0 (audit 2026-11-10, S3): before every finder read is in, Find says
@@ -2825,15 +3348,15 @@
     const err = S.findErr && !S.refreshing;
     const rows = FINDERS.map((_, i) => {
       const got = FOUND.parts[i];
-      return `<div class="mv-frow mv-fsub"><div class="mv-cmain"><b>${esc(FINDER_NAMES[i] || `Finder ${i + 1}`)}</b></div>
-        <span class="mv-muted">${got ? plural(got.length, "scene") : err ? "Not read" : "Reading…"}</span></div>`;
+      return `<div class="mv-frow mv-fsub"><div class="mv-cmain"><b>${esc(FINDER_NAMES[i] || `${uiText("Finder", "Recherche")} ${i + 1}`)}</b></div>
+        <span class="mv-muted">${got ? plural(got.length, "scene") : err ? uiText("Not read", "Non lu") : uiText("Reading…", "Lecture…")}</span></div>`;
     }).join("");
-    const piles = ["Ready", "Needs a pick", "Not found", "Not scanned"].map((l) => `<span class="mv-rc">${l}: ${err ? "not read" : "Reading…"}</span>`).join("");
-    return `<div class="mv-card mv-flow"><div class="mv-flowt" role="heading" aria-level="2">${err ? "" : spin}${err ? "Your scenes were not all read" : `Reading your scenes… ${fmtN(FOUND.parts.filter(Boolean).length)} of ${fmtN(FINDERS.length)}`}</div>
-      <div class="mv-intro">Movies are found by the movie links on your scenes, by file names like “Movie - Scene 3” and by whole-movie lengths. Your movies, Chapters and History are ready meanwhile.</div>
+    const piles = [uiText("Ready", "Prêt"), uiText("Needs a pick", "À départager"), uiText("Not found", "Introuvable"), uiText("Not scanned", "Non analysé")].map((l) => `<span class="mv-rc">${l}: ${err ? uiText("not read", "non lu") : uiText("Reading…", "Lecture…")}</span>`).join("");
+    return `<div class="mv-card mv-flow"><div class="mv-flowt" role="heading" aria-level="2">${err ? "" : spin}${err ? uiText("Your scenes were not all read", "Lecture partielle de tes scènes") : `${uiText("Reading your scenes…", "Lecture des scènes…")} ${fmtN(FOUND.parts.filter(Boolean).length)} of ${fmtN(FINDERS.length)}`}</div>
+      <div class="mv-intro">${uiText("Movies are found by the movie links on your scenes, by file names like “Movie - Scene 3” and by whole-movie lengths. Your movies, Chapters and History are ready meanwhile.", "La recherche utilise les liens de films, les noms comme « Film - Scene 3 » et la durée. Les fiches, chapitres et l’historique restent accessibles.")}</div>
       <div class="mv-rcs">${piles}</div>
       <div class="mv-frows">${rows}</div>
-      ${err ? `<div class="mv-note mv-err">Not read: ${esc(S.findErr)} <button class="mv-link" data-act="retry">Try again</button></div>` : ""}</div>`;
+      ${err ? `<div class="mv-note mv-err">${uiText("Not read:", "Non lu :")} ${esc(S.findErr)} <button class="mv-link" data-act="retry">${uiText("Try again", "Réessayer")}</button></div>` : ""}</div>`;
   }
 
   // ── By folder (1.9.0) ──────────────────────────────────────────────────────
@@ -2868,7 +3391,7 @@
         const d = await gql(`{ findScenes(filter: {per_page: -1}) { scenes { id files { path } } } }`);
         F.paths = (d && d.findScenes && d.findScenes.scenes) || [];
       }
-    } catch (e) { F.err = `The folders could not be read: ${e.message}`; }
+    } catch (e) { F.err = `${uiText("The folders could not be read:", "Lecture des dossiers impossible :")} ${e.message}`; }
     F.busy = false; render();
   }
   async function openFolder(key, under) {
@@ -2903,7 +3426,7 @@
           if (v.pick && !S.pick.has(c.key)) S.pick.set(c.key, v.pick);
         }
       }
-    } catch (e) { F.err = `The folder's scenes could not be read: ${e.message}`; }
+    } catch (e) { F.err = `${uiText("The folder's scenes could not be read:", "Lecture des scènes du dossier impossible :")} ${e.message}`; }
     render();
   }
   // The look-ups, one at a time; `again` asks the ones looked up before too
@@ -2932,79 +3455,77 @@
   }
   function folderListHtml() {
     const F = S.fold, list = folderList(F.paths || [], F.q, F.folders);
-    if (!list.length) return `<div class="mv-note">${F.q ? "No folder has those words." : "No folders."}</div>`;
+    if (!list.length) return `<div class="mv-note">${F.q ? uiText("No matching folder.", "Aucun dossier correspondant.") : uiText("No folders.", "Aucun dossier.")}</div>`;
     return `<div class="mv-frows">${list.slice(0, F.fshown).map((g) => `<div class="mv-frow mv-fsub mv-fold" data-fopen="${esc(g.key)}${g.under ? "|under" : ""}" role="button" tabindex="0" title="${esc(g.key)}">
-        <div class="mv-cmain"><b>${esc(g.label)}</b><span class="mv-muted">${esc(g.key)}</span></div>${g.n != null ? `<span class="mv-muted">${plural(g.n, "scene")}</span>` : ""}</div>`).join("")}</div>
-      ${list.length > F.fshown ? `<button class="mv-btn mv-more" data-act="fmore">Show ${fmtN(Math.min(60, list.length - F.fshown))} more folders</button>` : ""}`;
+        <div class="mv-cmain"><b>${esc(g.label)}</b>${g.key===g.label.replaceAll(" / ","/")?"":'<span class="mv-muted">'+esc(g.key)+'</span>'}</div>${g.n != null ? `<span class="mv-muted">${plural(g.n, uiText("scene", "scène"))}</span>` : ""}</div>`).join("")}</div>
+      ${list.length > F.fshown ? `<button class="mv-btn mv-more" data-act="fmore">${uiText("Show", "Afficher")} ${fmtN(Math.min(60, list.length - F.fshown))} ${uiText("more folders", "dossiers de plus")}</button>` : ""}`;
   }
   function renderFolder() {
     const F = S.fold, L = F.look;
     if (!F.paths) {
       if (!F.busy && !F.err) setTimeout(readFolders, 0);
       // (not loadingHtml: Find's progress writes into its data-a="reading" while its reads go)
-      return F.err ? `<div class="mv-card mv-err">${esc(F.err)} <button class="mv-link" data-act="freread">Try again</button></div>` : `<div class="mv-load"><span>Reading your folders…</span><div class="mv-lbar"><i></i></div></div>`;
+      return F.err ? `<div class="mv-card mv-err">${esc(F.err)} <button class="mv-link" data-act="freread">${uiText("Retry", "Réessayer")}</button></div>` : `<div class="mv-load"><span>${uiText("Reading folders…", "Lecture des dossiers…")}</span><div class="mv-lbar"><i></i></div></div>`;
     }
-    const intro = `<div class="mv-intro">Pick a folder: its scenes are looked up in the movie sources the way Find does (the movie links on them with your movie scrapers${S.setup && S.setup.tpdbKey ? ", ThePornDB" : ""},
-      then a search by name), one at a time. Scenes with no movie link or “Scene 3” in their names count as one movie named after the folder; a whole-movie-length file as a movie named by its file.
-      Looking up only reads. A match is made with the same sheet as Find: you see what it does first, and History can undo it.</div>`;
-    if (!F.key) return `<div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">By folder</b><span class="mv-muted">${plural(F.folders ? F.folders.length : groupScenes(F.paths).length, "folder")}</span></div>${intro}
-      <div class="mv-line"><input class="mv-input" data-a="fq" placeholder="Find a folder: words of its path, or a path" value="${esc(F.q)}" autocomplete="off" aria-label="Find a folder"></div>
+    const intro = `<div class="mv-intro">${uiText("Choose a folder to find its movies. Review each suggestion before confirming.", "Choisis un dossier pour rechercher ses films. Tu pourras vérifier chaque proposition avant de la valider.")}</div>`;
+    if (!F.key) return `<div class="mv-card"><div class="mv-ch"><b role="heading" aria-level="2">${uiText("Folders", "Dossiers")}</b><span class="mv-muted">${fmtN(F.folders ? F.folders.length : groupScenes(F.paths).length)}</span></div>${intro}
+      <div class="mv-line"><input class="mv-input" data-a="fq" placeholder="${uiText("Folder name or path", "Nom ou chemin du dossier")}" value="${esc(F.q)}" autocomplete="off" aria-label="${uiText("Find a folder", "Rechercher un dossier")}"></div>
       <div data-a="flist">${folderListHtml()}</div></div>`;
-    const head = `<div class="mv-card"><div class="mv-ch"><button class="mv-link" data-act="fback">${ic("back")} All folders</button><b>${esc(F.key.split("/").pop() || F.key)}</b>
-        <span class="mv-muted">${esc(F.key)}${F.under ? " and the folders in it" : ""}</span><span class="mv-grow"></span>
-        <button class="mv-link" data-act="funder" ${F.look && F.look.on ? "disabled" : ""}>${F.under ? "Only this folder" : "Also the folders in it"}</button></div>`;
+    const head = `<div class="mv-card"><div class="mv-ch"><button class="mv-link" data-act="fback">${ic("back")} ${uiText("All folders", "Tous les dossiers")}</button><b>${esc(F.key.split("/").pop() || F.key)}</b>
+        <span class="mv-muted">${esc(F.key)}${F.under ? uiText(" and the folders in it", " et ses sous-dossiers") : ""}</span><span class="mv-grow"></span>
+        <button class="mv-link" data-act="funder" ${F.look && F.look.on ? "disabled" : ""}>${F.under ? uiText("Only this folder", "Ce dossier uniquement") : uiText("Also the folders in it", "Inclure les sous-dossiers")}</button></div>`;
     if (F.err) return `${head}<div class="mv-note mv-err">${esc(F.err)}</div></div>`;
-    if (!F.scenes) return `${head}<div class="mv-note">${spin}Reading the folder's scenes…</div></div>`;
+    if (!F.scenes) return `${head}<div class="mv-note">${spin}${uiText("Reading the folder's scenes…", "Lecture des scènes du dossier…")}</div></div>`;
     const n = folderCounts(F.cands, S.look, F.scenes);
     const chip = (k, text, cls) => (n[k] ? `<span class="mv-rc${cls ? ` ${cls}` : ""}"><b>${fmtN(n[k])}</b> ${text}</span>` : "");
     const ready = F.cands.filter((c) => pileOf(statusOf(c)) === "ready");
     const lookable = F.cands.filter((c) => candidateState(c) !== "done").length;
     const bar = L && L.on
-      ? `<div class="mv-line">${spin}<span>Looking up ${fmtN(L.done + 1)} of ${fmtN(L.total)}${L.now ? `: ${esc(L.now)}` : ""}</span><span class="mv-grow"></span>
-          <button class="mv-btn mv-sm" data-act="fstop" ${L.stop ? "disabled" : ""}>${L.stop ? "Stopping…" : "Stop"}</button></div>
+      ? `<div class="mv-line">${spin}<span>${uiText("Looking up", "Recherche de")} ${fmtN(L.done + 1)} of ${fmtN(L.total)}${L.now ? `: ${esc(L.now)}` : ""}</span><span class="mv-grow"></span>
+          <button class="mv-btn mv-sm" data-act="fstop" ${L.stop ? "disabled" : ""}>${L.stop ? uiText("Stopping…", "Arrêt…") : uiText("Stop", "Arrêter")}</button></div>
         <div class="mv-track"><i style="width:${L.total ? Math.round((L.done / L.total) * 100) : 0}%"></i></div>`
-      : `<div class="mv-line"><button class="mv-btn mv-pri" data-act="flook" ${n.todo && !runActive() ? "" : "disabled"}>${ic("search")} Look up ${plural(n.todo, "movie")}</button>
-          ${lookable > n.todo ? `<button class="mv-link" data-act="flookagain">Look them all up again</button>` : ""}
-          ${ready.length ? `<button class="mv-btn" data-act="freadysheet" ${runActive() ? "disabled" : ""}>${ic("check")} Make the ${plural(ready.length, "movie")} found…</button>` : ""}
-          ${L && L.endedAt ? `<span class="mv-muted">${L.stop ? "Stopped" : "Done"}${L.failed ? `, ${fmtN(L.failed)} failed` : ""}.</span>` : ""}</div>
-        <div class="mv-note">${esc(fmtMins(n.todo * (S.setup && S.setup.tpdbKey ? 8 : 4)).replace(/^a/, "A"))}, in this tab: closing it stops the look-ups.</div>`;
-    return `${head}<div class="mv-rcs">${chip("ready", "found", "mv-c-gr")}${chip("pick", "need a pick", "mv-c-ye")}${chip("notfound", "not found")}${chip("todo", "not looked up")}${chip("done", "made already")}
-        <span class="mv-rc"><b>${fmtN(n.scenes)}</b> ${n.scenes === 1 ? "scene" : "scenes"} here${n.covered < n.scenes ? `, ${fmtN(n.scenes - n.covered)} in no movie (no name to look up)` : ""}</span></div>
+      : `<div class="mv-line"><button class="mv-btn mv-pri" data-act="flook" ${n.todo && !runActive() ? "" : "disabled"}>${ic("search")} ${uiText("Look up", "Rechercher")} ${plural(n.todo, "movie")}</button>
+          ${lookable > n.todo ? `<button class="mv-link" data-act="flookagain">${uiText("Look them all up again", "Tout rechercher à nouveau")}</button>` : ""}
+          ${ready.length ? `<button class="mv-btn" data-act="freadysheet" ${runActive() ? "disabled" : ""}>${ic("check")} ${uiText("Make the", "Créer les")} ${plural(ready.length, "movie")} ${uiText("found…", "trouvés…")}</button>` : ""}
+          ${L && L.endedAt ? `<span class="mv-muted">${L.stop ? uiText("Stopped", "Arrêté") : uiText("Done", "Terminé")}${L.failed ? `, ${fmtN(L.failed)} failed` : ""}.</span>` : ""}</div>
+        <div class="mv-note">${esc(fmtMins(n.todo * (S.setup && S.setup.tpdbKey ? 8 : 4)).replace(/^a/, "A"))}${uiText(", in this tab: closing it stops the look-ups.", ", dans cet onglet. Sa fermeture interrompt les recherches.")}</div>`;
+    return `${head}<div class="mv-rcs">${chip("ready", "found", "mv-c-gr")}${chip("pick", uiText("need a pick", "à départager"), "mv-c-ye")}${chip("notfound", uiText("not found", "introuvables"))}${chip("todo", uiText("not looked up", "non recherchés"))}${chip("done", uiText("made already", "déjà créés"))}
+        <span class="mv-rc"><b>${fmtN(n.scenes)}</b> ${n.scenes === 1 ? "scene" : "scenes"} here${n.covered < n.scenes ? `, ${fmtN(n.scenes - n.covered)} ${uiText("in no movie (no name to look up)", "sans film identifié (aucun nom à rechercher)")}` : ""}</span></div>
       ${bar}</div>
-      ${F.cands.length ? F.cands.filter((c) => candidateState(c) !== "done").concat(F.cands.filter((c) => candidateState(c) === "done")).slice(0, F.shown).map(candCard).join("") : !F.scenes.length ? emptyHtml("No scenes in this folder.", F.under ? "Nor in the folders in it." : "It may hold pictures or other files; Also the folders in it looks below it.") : emptyHtml("Nothing to look up here.", "These scenes have no movie link, no “Scene 3” in their names, and the folder's name says no movie.")}
-      ${F.cands.length > F.shown ? `<button class="mv-btn mv-more" data-act="fcmore">Show ${fmtN(Math.min(40, F.cands.length - F.shown))} more</button>` : ""}`;
+      ${F.cands.length ? F.cands.filter((c) => candidateState(c) !== "done").concat(F.cands.filter((c) => candidateState(c) === "done")).slice(0, F.shown).map(candCard).join("") : !F.scenes.length ? emptyHtml(uiText("No scenes in this folder.", "Aucune scène dans ce dossier."), F.under ? uiText("Nor in the folders in it.", "Ni dans ses sous-dossiers.") : uiText("It may hold pictures or other files; Also the folders in it looks below it.", "Ce dossier peut contenir des images ou d’autres fichiers. Essaie d’inclure les sous-dossiers.")) : emptyHtml(uiText("Nothing to look up here.", "Rien à rechercher ici."), uiText("These scenes have no movie link, no “Scene 3” in their names, and the folder's name says no movie.", "Aucun lien ni numéro de scène dans les noms. Le nom du dossier ne précise pas le film."))}
+      ${F.cands.length > F.shown ? `<button class="mv-btn mv-more" data-act="fcmore">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, F.cands.length - F.shown))} more</button>` : ""}`;
   }
 
   function renderFind() {
     if (!S.cands) return `<div data-a="finding">${findingHtml()}</div>`;
     const vis = S.cands.filter(visible);
-    if (!vis.length) return emptyHtml("Every movie your scenes point at is made.", "New ones show up here as you add scenes.");
-    const counts = Object.fromEntries(FILTERS.map(([k]) => [k, vis.filter((c) => hitFor(c, k)).length]));
+    if (!vis.length) return emptyHtml(uiText("Every movie your scenes point at is made.", "Tous les films détectés sont créés."), uiText("New ones show up here as you add scenes.", "Les nouveautés apparaîtront à l’ajout de scènes."));
+    const counts = Object.fromEntries(FILTERS().map(([k]) => [k, vis.filter((c) => hitFor(c, k)).length]));
     const list = vis.filter(filterHit);
     const n = list.filter(ticked).length;
     return `<div data-a="flow">${flowHtml()}</div>
-      <div class="mv-sh mv-listh" role="heading" aria-level="2">All movies in your scenes</div>
-      <div class="mv-intro">From movie links and file names like “Movie - Scene 3”. Open one to see what it would get, pick the right match, or change the scene numbers.</div>
-      <div class="mv-tbar" data-a="list">${FILTERS.map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
+      <div class="mv-sh mv-listh" role="heading" aria-level="2">${uiText("All movies in your scenes", "Tous les films détectés")}</div>
+      <div class="mv-intro">${uiText("From movie links and file names like “Movie - Scene 3”. Open one to see what it would get, pick the right match, or change the scene numbers.", "Recherche par liens et noms de fichiers comme « Film - Scene 3 ». Ouvre une fiche pour vérifier les données, choisir la correspondance ou modifier les numéros.")}</div>
+      <div class="mv-tbar" data-a="list">${FILTERS().map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
         <span class="mv-grow"></span>
-        <button class="mv-link" data-act="tickall">tick all</button><button class="mv-link" data-act="ticknone">none</button></div>
-      ${list.length ? list.slice(0, S.shown).map(candCard).join("") : emptyHtml("Nothing here.", "Another filter shows the rest.")}
-      ${list.length > S.shown ? `<button class="mv-btn mv-more" data-act="more">Show ${fmtN(Math.min(40, list.length - S.shown))} more</button>` : ""}
-      ${list.length ? `<div class="mv-apply" role="navigation" aria-label="Ticked movies"><span class="mv-muted">${plural(n, "movie")} ticked</span>${statHtml(S.stat)}
-        <button class="mv-btn" data-act="make" ${S.busy || runActive() || !n ? "disabled" : ""}>${ic("check")} Make ${fmtN(n)} ticked…</button></div>` : ""}`;
+        <button class="mv-link" data-act="tickall">${uiText("tick all", "tout cocher")}</button><button class="mv-link" data-act="ticknone">none</button></div>
+      ${list.length ? list.slice(0, S.shown).map(candCard).join("") : emptyHtml(uiText("Nothing here.", "Aucun résultat."), uiText("Another filter shows the rest.", "Essaie un autre filtre."))}
+      ${list.length > S.shown ? `<button class="mv-btn mv-more" data-act="more">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, list.length - S.shown))} more</button>` : ""}
+      ${list.length ? `<div class="mv-apply" role="navigation" aria-label="${uiText("Ticked movies", "Films cochés")}"><span class="mv-muted">${plural(n, "movie")} ticked</span>${statHtml(S.stat)}
+        <button class="mv-btn" data-act="make" ${S.busy || runActive() || !n ? "disabled" : ""}>${ic("check")} ${uiText("Make", "Créer")} ${fmtN(n)} ${uiText("ticked…", "cochés…")}</button></div>` : ""}`;
   }
   // Feedback for what was done on Find (a pick) has its own place in the
   // list's sticky bar, never over a button (Galleries Toolkit 0.3.0, the
   // user: the floating notice sat on top of the buttons).
   function statHtml(st) {
-    return `<span class="mv-stat${st ? ` mv-s-${st.kind}` : ""}" role="status" aria-live="polite">${st ? `<span>${esc(st.text)}</span>${st.fn ? `<button class="mv-link" data-act="statfn">Undo</button>` : ""}` : ""}</span>`;
+    return `<span class="mv-stat${st ? ` mv-s-${st.kind}` : ""}" role="status" aria-live="polite">${st ? `<span>${esc(st.text)}</span>${st.fn ? `<button class="mv-link" data-act="statfn">${uiText("Undo", "Annuler")}</button>` : ""}` : ""}</span>`;
   }
   function drawStat() { const el = pageEl && pageEl.querySelector(".mv-apply .mv-stat"); if (el) el.outerHTML = statHtml(S.stat); }
   let statTimer = 0;
   function findStatus(text, kind, fn) {
     clearTimeout(statTimer);
     S.stat = { text, kind: kind || "info", fn: fn || null };
-    if (pageEl && pageEl.querySelector(".mv-apply")) drawStat(); else noteMsg(text, kind === "error", fn ? { label: "Undo", fn } : null);
+    if (pageEl && pageEl.querySelector(".mv-apply")) drawStat(); else noteMsg(text, kind === "error", fn ? { label: uiText("Undo", "Annuler"), fn } : null);
     statTimer = setTimeout(() => { S.stat = null; drawStat(); }, toastSpec(kind, !!fn).ms);
   }
   // Two channels (audit T2, 2026-11-03): a result the user just caused is
@@ -3025,21 +3546,22 @@
     const st = candidateState(c), open = S.open.has(c.key), r = S.look.get(c.key);
     const on = ticked(c);
     const full = c.scenes.find((x) => durOf(x.scene) >= FULL_SEC);
-    const cover = r && r.state === "ok" && ((r.scraped && r.scraped.front_image && r.scraped.front_image !== "1") ? r.scraped.front_image : r.movie && r.movie.front);
-    const name = (r && r.state === "ok" && r.scraped && r.scraped.name) || (r && r.movie && r.movie.title) || c.title;
+    const preview=r?.state==="ok"?editionData(c,r).d:null;
+    const cover=preview?.front_image==="1"?null:preview?.front_image;
+    const name=preview?.name||c.title;
     const total = r && r.state === "ok" && r.movie && r.movie.scenes.length;
     const sub = [total && total >= c.scenes.length ? `${fmtN(c.scenes.length)} of ${fmtN(total)} scenes` : plural(c.scenes.length, "scene"),
-      full ? `full-movie file, ${fmtLong(durOf(full.scene))}` : "", c.studios.slice(0, 2).join(", "),
-      r && r.state === "ok" && r.scraped && r.scraped.date ? String(r.scraped.date).slice(0, 4) : ""].filter(Boolean).map(esc).join(" · ");
+      full ? `${uiText("full-movie file,", "film complet,")} ${fmtLong(durOf(full.scene))}` : "", c.studios.slice(0, 2).join(", "),
+      preview?.date ? String(preview.date).slice(0, 4) : ""].filter(Boolean).map(esc).join(" · ");
     return `<div class="mv-card mv-cand${on ? "" : " off"}">
       <div class="mv-crow" data-open="${esc(c.key)}">
-        <button class="mv-box" data-tick="${esc(c.key)}" aria-label="${on ? "Untick" : "Tick"}">${on ? ic("check") : ""}</button>
+        <button class="mv-box" data-tick="${esc(c.key)}" aria-label="${on ? uiText("Untick", "Décocher") : uiText("Tick", "Cocher")}">${on ? ic("check") : ""}</button>
         <div class="mv-cov">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ic("film")}</div>
         <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(name)}</b>${badge(c)}
-          ${st === "add" ? `<span class="mv-pill mv-acc">adds to your ${esc(c.group.name)}</span>` : ""}</div>
+          ${st === "add" ? `<span class="mv-pill mv-acc">${uiText("adds to your", "ajoute à")} ${esc(c.group.name)}</span>` : ""}</div>
           <div class="mv-csub">${sub}</div></div>
-        <span class="mv-more2">${r && r.state === "busy" ? "Looking it up…" : open ? "Hide" : statusOf(c) === "pick" ? "Choose" : "Review"}</span>
-        <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? "Hide" : statusOf(c) === "pick" ? "Choose a match for" : "Review"} ${esc(name)}">${ic("chev")}</button>
+        <span class="mv-more2">${r && r.state === "busy" ? uiText("Searching…", "Recherche en cours…") : open ? uiText("Close", "Fermer") : statusOf(c) === "pick" ? uiText("Choose", "Choisir") : uiText("Review", "Examiner")}</span>
+        <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? uiText("Hide", "Masquer") : statusOf(c) === "pick" ? uiText("Choose a match for", "Choisir une correspondance pour") : uiText("Review", "Vérifier")} ${esc(name)}">${ic("chev")}</button>
       </div>
       ${open ? candDetail(c, r) : ""}</div>`;
   }
@@ -3057,44 +3579,44 @@
     const action = (act, label) => '<button type="button" class="mv-link" data-act="' + act +
       '" data-key="' + esc(c.key) + '" data-scene="' + esc(id) + '">' + label + '</button>';
     const available = (v.options?.[id] || []).some(p => !local.performers.some(x => x.id === p.local));
-    return '<br>' + (available ? action("cast-review", "Valider les actrices…") : "") +
-      (lastCast(id) ? " " + action("cast-undo", "Annuler le dernier ajout") : "");
+    return '<br>' + (available ? action("cast-review", uiText("Review actresses…", "Valider les actrices…")) : "") +
+      (lastCast(id) ? " " + action("cast-undo", uiText("Undo last addition", "Annuler le dernier ajout")) : "");
   }
   function castSnapshot(s) {
     return JSON.stringify([s.updated_at, s.files.map(f => String(f.id || f)).sort(), s.performers.map(p => p.id).sort()]);
   }
   async function castRead(id) {
     const d = await gql("query($id:ID!){findScene(id:$id){id updated_at files{id} performers{id name}}}", {id});
-    if (!d.findScene) throw Error("Scène introuvable.");
+    if (!d.findScene) throw Error(uiText("Scene not found.", "Scène introuvable."));
     return d.findScene;
   }
   async function castWrite(id, before, ids, mode) {
     const current = await castRead(id);
-    if (castSnapshot(current) !== castSnapshot(before)) throw Error("Scène modifiée. Relance la vérification.");
+    if (castSnapshot(current) !== castSnapshot(before)) throw Error(uiText("Scene changed. Check again.", "Scène modifiée. Relance la vérification."));
     const expected = new Set(current.performers.map(p => p.id));
     for (const pid of ids) {
       if (mode === "ADD") {
-        if (expected.has(pid)) throw Error("Actrice déjà associée.");
+        if (expected.has(pid)) throw Error(uiText("Performer already linked.", "Actrice déjà associée."));
         expected.add(pid);
-      } else if (mode !== "REMOVE" || !expected.delete(pid)) throw Error("Association absente.");
+      } else if (mode !== "REMOVE" || !expected.delete(pid)) throw Error(uiText("Link not found.", "Association absente."));
     }
     const d = await gql("mutation($i:BulkSceneUpdateInput!){bulkSceneUpdate(input:$i){id}}",
       {i:{ids:[id], performer_ids:{ids,mode}}});
     const after = await castRead(id);
     if (d.bulkSceneUpdate?.[0]?.id !== id || after.performers.length !== expected.size ||
-        after.performers.some(p => !expected.has(p.id))) throw Error("Mise à jour à vérifier dans Stash.");
+        after.performers.some(p => !expected.has(p.id))) throw Error(uiText("Check this update in Stash.", "Mise à jour à vérifier dans Stash."));
     return after;
   }
   async function resolveCast(p) {
     if (p.local) {
       const r = await gql("query($id:ID!){findPerformer(id:$id){id name}}", {id:p.local});
-      if (r.findPerformer?.name !== p.name) throw Error("Fiche modifiée. Relance la vérification.");
+      if (r.findPerformer?.name !== p.name) throw Error(uiText("Record changed. Check again.", "Fiche modifiée. Relance la vérification."));
       return p.local;
     }
     if (p.hint || !p.remote_site_id || !p.endpoint || !["FEMALE","TRANSGENDER_FEMALE"].includes(p.gender))
-      throw Error("Création non vérifiée.");
+      throw Error(uiText("Creation not verified.", "Création non vérifiée."));
     const d = await gql("query($q:String!){findPerformers(filter:{q:$q,per_page:1}){count}}", {q:p.name});
-    if (d.findPerformers.count) throw Error("Fiche existante possible. Relance la vérification.");
+    if (d.findPerformers.count) throw Error(uiText("Possible existing record. Check again.", "Fiche existante possible. Relance la vérification."));
     const r = await gql("mutation($i:PerformerCreateInput!){performerCreate(input:$i){id}}",
       {i:{name:p.name,gender:p.gender,stash_ids:[{endpoint:p.endpoint,stash_id:p.remote_site_id}]}});
     return r.performerCreate.id;
@@ -3103,15 +3625,15 @@
     return new Promise(resolve => {
       const dlg = document.createElement("dialog");
       dlg.style.cssText = "background:#172331;color:#edf4fa;border:1px solid #618295;border-radius:12px;padding:24px;width:min(460px,92vw);max-height:88vh;overflow:auto";
-      dlg.innerHTML = '<form method="dialog"><h4>Scène ' + esc(id) + ' · Actrices</h4><p>Déjà associés · ' +
+      dlg.innerHTML = `<form method="dialog"><h4>${uiText("Scene", "Scène")} ` + esc(id) + ` ${uiText("· Actresses", "· Actrices")}</h4><p>${uiText("Already linked ·", "Déjà associés ·")} ` +
         esc(local.performers.map(p => p.name).join(", ") || "aucun") + '</p>' +
         options.map((p,i) => '<label style="display:block;padding:9px 0"><input type="checkbox" value="' + i + '"> ' +
-          esc(p.name) + ' · ' + (p.local ? "fiche " + esc(p.local) : "CRÉER LA FICHE") +
-          '<br><small>' + (p.hint ? "Déduction uniquement. Vérifie son identité avant de cocher." : esc(p.source) + " · empreinte exacte") +
+          esc(p.name) + ' · ' + (p.local ? "fiche " + esc(p.local) : uiText("CREATE PROFILE", "CRÉER LA FICHE")) +
+          '<br><small>' + (p.hint ? uiText("Inferred only. Verify the identity before selecting.", "Déduction uniquement. Vérifie son identité avant de cocher.") : esc(p.source) + uiText(" · exact fingerprint", " · empreinte exacte")) +
           '</small></label>').join("") +
-        '<p style="font-size:13px">Seules les cases cochées seront ajoutées. Annuler un ajout retire les liens, sans supprimer les fiches créées.</p>' +
-        '<button type="submit" class="btn btn-secondary" value="cancel">Fermer</button> ' +
-        '<button type="submit" class="btn btn-primary" value="ok" disabled>Continuer</button></form>';
+        `<p style="font-size:13px">${uiText("Only checked entries will be added. Undo removes links and keeps the created profiles.", "Seules les cases cochées seront ajoutées. Annuler un ajout retire les liens, sans supprimer les fiches créées.")}</p>` +
+        `<button type="submit" class="btn btn-secondary" value="cancel">${uiText("Close", "Fermer")}</button> ` +
+        `<button type="submit" class="btn btn-primary" value="ok" disabled>${uiText("Continue", "Continuer")}</button></form>`;
       dlg.onchange = () => { dlg.querySelector('[value="ok"]').disabled = !dlg.querySelector("input:checked"); };
       dlg.onclose = () => {
         const picked = [...dlg.querySelectorAll("input:checked")].map(x => options[Number(x.value)]);
@@ -3130,21 +3652,21 @@
       const old = lastCast(id);
       const key = castReceipt(id);
       if (undo) {
-        if (!old || old.after !== castSnapshot(before)) throw Error("La scène a changé. Annulation bloquée pour préserver tes modifications.");
-        if (!window.confirm("Scène " + id + " · Retirer uniquement les associations de " + old.names.join(", ") + " ?")) return;
+        if (!old || old.after !== castSnapshot(before)) throw Error(uiText("Scene changed. Undo blocked to preserve your changes.", "La scène a changé. Annulation bloquée pour préserver tes modifications."));
+        if (!window.confirm(uiText("Scene ", "Scène ") + id + uiText(" · Remove only the links to ", " · Retirer uniquement les associations de ") + old.names.join(", ") + " ?")) return;
         v.local[id] = await castWrite(id, before, old.ids, "REMOVE");
         localStorage.removeItem(key);
       } else {
-        if (castSnapshot(before) !== castSnapshot(v.local[id])) throw Error("Relance la vérification avant de continuer.");
+        if (castSnapshot(before) !== castSnapshot(v.local[id])) throw Error(uiText("Run the check again to continue.", "Relance la vérification avant de continuer."));
         const options = (v.options?.[id] || []).filter(p => !before.performers.some(x => x.id === p.local));
         const picked = await chooseCast(id, before, options);
         if (!picked.length) return;
         const names = picked.map(p => p.name);
-        const summary = picked.map(p => p.name + (p.hint ? " (déduction)" : "") + (!p.local ? " (créer la fiche)" : "")).join(", ");
-        if (!window.confirm("Scène " + id + " · Ajouter " + summary + " ? Les associations existantes seront conservées.")) return;
+        const summary = picked.map(p => p.name + (p.hint ? uiText(" (inferred)", " (déduction)") : "") + (!p.local ? uiText(" (create profile)", " (créer la fiche)") : "")).join(", ");
+        if (!window.confirm(uiText("Scene ", "Scène ") + id + uiText(" · Add ", " · Ajouter ") + summary + uiText(" ? Existing links will be kept.", " ? Les associations existantes seront conservées."))) return;
         localStorage.setItem(key + ".test", "1");
         localStorage.removeItem(key + ".test");
-        if (castSnapshot(await castRead(id)) !== castSnapshot(before)) throw Error("Scène modifiée. Relance la vérification.");
+        if (castSnapshot(await castRead(id)) !== castSnapshot(before)) throw Error(uiText("Scene changed. Check again.", "Scène modifiée. Relance la vérification."));
         const ids = [];
         for (const p of picked) ids.push(await resolveCast(p));
         const after = await castWrite(id, before, ids, "ADD");
@@ -3153,16 +3675,98 @@
       }
       const row = c.scenes.find(x => String(x.id) === id);
       row.scene.performers = v.local[id].performers;
-      S.msg = "Scène " + id + (undo ? " · Ajout annulé." : " · Distribution mise à jour.");
+      S.msg = uiText("Scene ", "Scène ") + id + (undo ? uiText(" · Addition undone.", " · Ajout annulé.") : uiText(" · Cast updated.", " · Distribution mise à jour."));
     } catch (e) {
-      window.alert((e.message || "Échec de la validation.") + " Vérifie la scène et les éventuelles nouvelles fiches avant de réessayer.");
+      window.alert((e.message || uiText("Validation failed.", "Échec de la validation.")) + uiText(" Check the scene and any new profiles before retrying.", " Vérifie la scène et les éventuelles nouvelles fiches avant de réessayer."));
     } finally { castBusy.delete(id); render(); }
   }
   const reviews = new Map();
+  function runReview(c,r,auto=false) {
+    const key=reviewKey(c,r), url=editionLink(c,r);
+    if(reviews.get(key)?.busy || (auto && (reviews.has(key) || !/^https:\/\/theporndb\.net\/scenes\//.test(url) ||
+       c.scenes.length<2 || c.scenes.length>12))) return;
+    reviews.set(key,{busy:true}); render();
+    return serverOp("editionReview",{ids:JSON.stringify(c.scenes.map(x=>String(x.id))),url})
+      .then(v=>reviews.set(key,v?.rows?v:{error:uiText("Response unavailable.", "Réponse indisponible.")}))
+      .catch(e=>reviews.set(key,{error:e.message || uiText("Check failed.", "Échec de la vérification.")}))
+      .finally(render);
+  }
+
+  function sceneInfo(c,v,id) {
+    const m=v.metadata?.[id];
+    if(!m) return "";
+    const links=m.links.map(u=>`<a href="${esc(u)}" target="_blank" rel="noreferrer">${u.includes("stashdb.org")?"StashDB":"TPDB"}</a>`).join(" · ");
+    return `<div class="mv-sc-meta"><b>${esc(m.title)}</b> · ${esc(m.date)} · ${esc(m.studio)}
+      ${m.studio && !m.studioId?uiText(" (studio to match)", " (studio à rapprocher)"):""}
+      <div>${links} ${m.cross?uiText(" · TPDB matched by title, studio and cast", " · TPDB recoupé par titre, studio et distribution"):""}
+      ${m.unavailable?uiText(" · Cross-check unavailable", " · Recoupement indisponible"):""}</div>
+      ${m.remoteDuration?`<small>${uiText("TPDB version ·", "Version TPDB ·")} ${fmtLong(m.remoteDuration)} ${uiText("· local duration kept", "· durée locale conservée")}</small>`:""}
+      <details><summary>${uiText("Synopsis and thumbnail", "Synopsis et vignette")}</summary>
+      ${m.poster?`<img loading="lazy" referrerpolicy="no-referrer" style="max-width:min(100%,240px)" src="${esc(m.poster)}" alt="Vignette TPDB">`:""}
+      <p>${esc(m.details || uiText("No synopsis", "Synopsis absent"))}</p></details>
+      ${m.strong?`<button class="mv-link" data-act="scene-meta" data-key="${esc(c.key)}" data-scene="${esc(id)}">${uiText("Enrich this scene…", "Enrichir cette scène…")}</button>`:""}</div>`;
+  }
+
+  function sceneFields(m,s) {
+    const fields=[];
+    for(const [key,label] of [["title",uiText("Title", "Titre")],["date","Date"],["details","Synopsis"]])
+      if(!s[key] && m[key]) fields.push([key,label+" · "+m[key],m[key]]);
+    if(!s.studio && m.studioId) fields.push(["studio_id","Studio · "+m.studio,m.studioId]);
+    const old=s.stash_ids||[], ids=m.ids.filter(x=>!old.some(y=>y.endpoint===x.endpoint));
+    if(ids.length) fields.push(["stash_ids",uiText("IDs verified by both fingerprints · ", "Identifiants par double empreinte · ")+ids.map(x=>x.endpoint).join(", "),old.concat(ids)]);
+    const links=m.links.filter(u=>!(s.urls||[]).some(z=>z===u || z.startsWith(u.split("/scenes/")[0]+"/scenes/")));
+    if(links.length) fields.push(["urls",uiText("Add links · ", "Ajouter les liens · ")+links.join(", "),(s.urls||[]).concat(links)]);
+    if(m.poster) fields.push(["cover_image",uiText("Replace current thumbnail with TPDB image", "Remplacer la vignette actuelle par celle de TPDB"),m.poster]);
+    return fields;
+  }
+
+  async function enrichScene(c,v,id) {
+    const m=v?.metadata?.[id];
+    if(!m?.strong || castBusy.has(id) || !c.scenes.some(x=>String(x.id)===id)) return;
+    castBusy.add(id);
+    try {
+      const read=async()=> (await gql("query($id:ID!){findScene(id:$id){id updated_at title details date urls studio{id name} stash_ids{endpoint stash_id} files{id} performers{id name}}}",{id})).findScene;
+      const s=await read();
+      if(!s || castSnapshot(s)!==castSnapshot(v.local[id])) throw Error(uiText("Scene changed. Check again.", "Scène modifiée. Relance la vérification."));
+      if(m.ids.some(x=>s.stash_ids?.some(y=>y.endpoint===x.endpoint && y.stash_id!==x.stash_id)))
+        throw Error(uiText("Conflicting ID. Check associations before enriching this scene.", "Identifiant en conflit. Vérifie les associations avant d’enrichir cette scène."));
+      const fields=sceneFields(m,s);
+      if(!fields.length) {window.alert(uiText("All fields are already filled in.", "Tous les champs sont déjà renseignés."));return;}
+      const dlg=document.createElement("dialog");
+      dlg.style.cssText="background:#172331;color:#edf4fa;border:1px solid #618295;border-radius:12px;padding:24px;width:min(620px,92vw);max-height:85vh;overflow:auto;overflow-wrap:anywhere";
+      dlg.innerHTML=`<form method="dialog"><h4>${uiText("Scene #", "Scène #")}${esc(id)} · ${esc(m.title)}</h4><p>${uiText("Choose fields to save. Approve actresses separately.", "Choisis les champs à enregistrer. Les actrices se valident séparément.")}</p>
+        ${fields.map(([k,label],i)=>`<label style="display:block;margin:12px 0"><input type="checkbox" value="${i}"> ${esc(label)}</label>`).join("")}
+        <button class="btn btn-secondary" value="cancel">${uiText("Cancel", "Annuler")}</button> <button class="btn btn-primary" value="ok" disabled>${uiText("Save to Stash", "Enregistrer dans Stash")}</button></form>`;
+      dlg.onchange=()=>{dlg.querySelector('[value="ok"]').disabled=!dlg.querySelector("input:checked");};
+      document.body.appendChild(dlg);
+      await new Promise(resolve=>{dlg.onclose=resolve;dlg.showModal();});
+      dlg.remove();
+      if(dlg.returnValue!=="ok")return;
+      const input={id};
+      for(const check of dlg.querySelectorAll("input:checked")){
+        const [k,,value]=fields[Number(check.value)];input[k]=value;
+      }
+      if(Object.keys(input).length<2)return;
+      if(JSON.stringify(await read())!==JSON.stringify(s)) throw Error(uiText("Scene changed. Check again.", "Scène modifiée. Relance la vérification."));
+      const result=await gql("mutation($i:SceneUpdateInput!){sceneUpdate(input:$i){id}}",{i:input});
+      if(result?.sceneUpdate?.id!==id) throw Error(uiText("Verify the update.", "Écriture à vérifier."));
+      const after=await read();
+      v.local[id]=after;
+      const row=c.scenes.find(x=>String(x.id)===id);
+      for(const k of ["title","date","urls","studio","stash_ids"]) row.scene[k]=after[k];
+      S.msg=uiText("Metadata saved for scene #", "Métadonnées enregistrées pour la scène #")+id;
+    } catch(e) {window.alert(e.message || uiText("Update failed.", "Échec de la mise à jour."));}
+    finally {castBusy.delete(id);render();}
+  }
+
   function editionLink(c, r) {
     if (r.pick?.none) return "";
     const link = (r.pick && r.pick.url) || (c.links || []).find((l) => ["adm","tpdb"].includes(l.src))?.url;
     if (link) return link;
+    const refs=(c.group?.urls||[]).filter(u=>/^https:\/\/theporndb\.net\/scenes\/[a-zA-Z0-9_-]+$/.test(u));
+    if(refs.length===1)return refs[0];
+    const likely=(r.choices||[]).filter((x,i)=>x.src==="tpdb_scene" && x.probable && !r.hidden?.has(i));
+    if(likely.length===1 && !r.movie && !r.scraped) return likely[0].url;
     const good = (r.choices || []).filter((x) => ["adm","tpdb"].includes(x.src) && x.score >= 0.9);
     return good.length === 1 ? good[0].url : "";
   }
@@ -3173,35 +3777,36 @@
     const url = editionLink(c, r);
     const v = reviews.get(reviewKey(c, r));
     const button = '<button class="mv-btn mv-sm" data-act="edition-review" data-key="' + esc(c.key) + '"' +
-      (v?.busy ? " disabled" : "") + '>' + (v?.busy ? "Vérification…" : "Vérifier scènes et jaquettes") + '</button>';
+      (v?.busy ? " disabled" : "") + '>' + (v?.busy ? uiText("Checking…", "Vérification…") : uiText("Check scenes and covers", "Vérifier scènes et jaquettes")) + '</button>';
     if (!v || v.busy) return button;
     if (v.error) return button + '<div class="mv-note">' + esc(v.error) + '</div>';
     const side = (name) => {
       const dims = v.covers[name];
-      return !dims ? "non fourni" : dims.length ? dims.join(" × ") + " px" : "lien non vérifié";
+      return !dims ? uiText("not provided", "non fourni") : dims.length ? dims.join(" × ") + " px" : uiText("unverified link", "lien non vérifié");
     };
     const source = movieKeyOf(url);
-    const info = source && ["adm","tpdb"].includes(source.src)
-      ? esc(SRC_NAME[source.src]) + ' · ' + esc(source.key) + ' · Recto ' + side("front") + ' · Verso ' + side("back")
-      : "Choisis une édition DVD Marketplace ou ThePornDB pour vérifier les jaquettes.";
+    const cmp=v.comparison;
+    const info = cmp ? `${cmp.verified}/${rows.length} ${uiText("scenes with both fingerprints ·", "scènes à double empreinte ·")} ${cmp.common}/${cmp.expected} ${uiText("movie performers found ·", "interprètes du film retrouvés ·")} ${cmp.extra} ${uiText("outside the record", "hors fiche")}` : source && ["adm","tpdb"].includes(source.src)
+      ? esc(SRC_NAME[source.src]) + ' · ' + esc(source.key) + uiText(" · Front ", " · Recto ") + side("front") + uiText(" · Back ", " · Verso ") + side("back")
+      : uiText("Fingerprint results · check each file’s cast.", "Résultats par empreintes · vérifie la distribution de chaque fichier.");
     const art = (v.art || []).filter(a => /^https:\/\//.test(a.url)).map(a =>
       '<a class="mv-link" target="_blank" rel="noopener noreferrer" href="' + esc(a.url) + '">' +
-      esc(a.source) + (a.side === "front" ? " · Recto " : " · Verso ") + esc(a.size.join(" × ")) + ' px</a>').join(" · ");
+      esc(a.source) + (a.side === "front" ? uiText(" · Front ", " · Recto ") : uiText(" · Back ", " · Verso ")) + esc(a.size.join(" × ")) + ' px</a>').join(" · ");
     const lines = rows.map(x => {
       const hits = v.rows[x.id] || [];
       const hint = v.hypothesis?.scene === String(x.id);
-      if (v.conflicts?.includes(String(x.id))) return "<span>Fichier " + esc(String(x.id)) + "</span><span>Plusieurs scènes pour la même empreinte · vérifier le montage</span>";
-      const detail = hits.map(h => esc(h.names.join(", ")) + " (" + esc(h.source) + ", " + esc(h.kind) + ")").join("<br>");
-      return "<span>Scène " + esc(String(order.get(x.id) || x.n || x.id)) + "</span><span>" +
-        (detail || (hint ? esc(v.hypothesis.name) + " · par déduction, à confirmer" : "Aucune empreinte exacte")) + castButtons(c, v, String(x.id)) + "</span>";
+      if (v.conflicts?.includes(String(x.id))) return `<span>${uiText("File", "Fichier")} ` + esc(String(x.id)) + `</span><span>${uiText("Multiple scenes for one fingerprint · check this cut", "Plusieurs scènes pour la même empreinte · vérifier le montage")}</span>`;
+      const detail = hits.map(h => esc(h.names.join(", ")) + " (" + esc(h.source) + ", " + esc(h.proof?.join(" + ").toUpperCase() || h.kind) + ")").join("<br>");
+      return `<span>${uiText("Scene", "Scène")} ` + esc(String(order.get(x.id) || x.n || x.id)) + "</span><span>" +
+        (detail || (hint ? esc(v.hypothesis.name) + uiText(" · inferred, needs confirmation", " · par déduction, à confirmer") : uiText("No exact fingerprint", "Aucune empreinte exacte"))) + sceneInfo(c,v,String(x.id)) + castButtons(c, v, String(x.id)) + "</span>";
     }).join("");
-    return button + '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? " · Indisponible " + esc(v.failed.join(", ")) : "") +
-      '</div><div class="mv-facts">' + lines + '</div><div class="mv-note">Aucun ajout automatique. L’annulation du dernier ajout est disponible dans ce navigateur.</div>';
+    return button + '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? uiText(" · Unavailable ", " · Indisponible ") + esc(v.failed.join(", ")) : "") +
+      '</div><div class="mv-facts">' + lines + `</div><div class="mv-note">${uiText("Confirm metadata and actresses separately. Undo only affects actress links.", "Validation séparée pour les métadonnées et les actrices. L’annulation concerne uniquement les associations d’actrices.")}</div>`;
   }
   function candDetail(c, r) {
-    if (!r || r.state === "busy") return `<div class="mv-cbody mv-muted">Looking it up…</div>`;
-    if (r.state === "err") return `<div class="mv-cbody mv-err">${esc(r.err)} <button class="mv-link" data-relook="${esc(c.key)}">try again</button></div>`;
-    const d = mergeDetails(c.title, linksOf(c, r.pick), r.scraped, r.movie, S.parked);
+    if (!r || r.state === "busy") return `<div class="mv-cbody mv-muted">${uiText("Searching…", "Recherche en cours…")}</div>`;
+    if (r.state === "err") return `<div class="mv-cbody mv-err">${esc(r.err)} <button class="mv-link" data-relook="${esc(c.key)}">${uiText("try again", "réessayer")}</button></div>`;
+    const {d} = editionData(c,r);
     if (!S.order.has(c.key)) S.order.set(c.key, sceneOrder(c, r.movie));
     const order = S.order.get(c.key);
     const miss = missingScenes(c, r.movie, order);
@@ -3211,44 +3816,180 @@
     return `<div class="mv-cbody">
       ${nameBlock(c, r)}
       ${reviewPanel(c, r, rows, order)}
-      <div class="mv-facts">${fact("Date", d.date)}${fact("Studio", d.studio_name + (d.studio_name && !d.studio_id ? " (not in your Stash)" : ""))}
-        ${fact("Director", d.director)}${fact("Length", d.duration ? fmtLong(d.duration) : "")}${fact("Synopsis", d.synopsis.length > 260 ? `${d.synopsis.slice(0, 260)}…` : d.synopsis)}
-        ${d.tag_ids.length || d.parked_tags.length ? `<span>Tags</span><span>${d.tag_ids.length ? plural(d.tag_ids.length, "tag") : ""}${d.parked_tags.length
-          ? `<span class="mv-muted">${d.tag_ids.length ? " · " : ""}${esc(d.parked_tags.join(", "))} left out (parked in Tags Toolkit)</span>` : ""}</span>` : ""}</div>
+      <div class="mv-facts">${fact("Date", d.date)}${fact("Studio", d.studio_name + (d.studio_name && !d.studio_id ? uiText(" (not in your Stash)", " (absent de Stash)") : ""))}
+        ${fact(uiText("Director", "Réalisation"), d.director)}${fact(uiText("Length", "Durée"), d.duration ? fmtLong(d.duration) : "")}${fact("Synopsis", d.synopsis.length > 260 ? `${d.synopsis.slice(0, 260)}…` : d.synopsis)}
+        ${d.tag_ids.length || d.parked_tags.length ? `<span>${uiText("Tags", "Étiquettes")}</span><span>${d.tag_ids.length ? plural(d.tag_ids.length, "tag") : ""}${d.parked_tags.length
+          ? `<span class="mv-muted">${d.tag_ids.length ? " · " : ""}${esc(d.parked_tags.join(", "))} ${uiText("left out (parked in Tags Toolkit)", "ignorés (mis de côté dans Tags Toolkit)")}</span>` : ""}</span>` : ""}</div>
       ${r.notes && r.notes.length ? `<div class="mv-note">${esc(r.notes.join(" · "))}</div>` : ""}
-      ${!r.scraped && !r.movie && !(r.choices || []).length ? `<div class="mv-note">Not found. It would get only its title and links.</div>` : ""}
-      ${shortFile(c, d) ? `<div class="mv-note mv-warnt">File ${fmtLong(durOf(shortFile(c, d).scene))}, movie ${fmtLong(d.duration)}. Probably one scene, not the whole movie.</div>` : ""}
-      <div class="mv-sh">${total && total >= c.scenes.length ? `${fmtN(c.scenes.length)} of ${fmtN(total)} scenes` : plural(c.scenes.length, "scene")}${total && total < c.scenes.length ? ` (ThePornDB lists ${fmtN(total)})` : ""}${c.group ? ` · ${plural(c.scenes.filter((x) => x.inGroup).length, "is", "are")} in it already` : ""}
-        <span class="mv-muted">· numbers are their order in the movie</span></div>
-      ${rows.map((x) => `<div class="mv-srow"><input class="mv-num" data-num="${esc(c.key)}|${esc(x.id)}" value="${order.get(x.id)}" inputmode="numeric" aria-label="Scene number">
-        <a class="mv-sname" href="/scenes/${esc(x.id)}" data-go="/scenes/${esc(x.id)}">${esc(x.scene.title || (x.scene.files[0] && x.scene.files[0].basename) || `Scene ${x.id}`)}</a>
-        ${x.inGroup ? `<span class="mv-pill">in it</span>` : ""}<span class="mv-tc">${durOf(x.scene) ? fmtTime(durOf(x.scene)) : ""}</span></div>`).join("")}
-      ${miss.map((x) => `<div class="mv-srow mv-miss"><span class="mv-num">${x.n}</span><span class="mv-sname">${esc(x.title || `Scene ${x.n}`)}${x.performers.length ? ` · ${esc(x.performers.join(", "))}` : ""}</span><span class="mv-pill">not in your library</span></div>`).join("")}
-      <div class="mv-line mv-cfoot">${c.byName ? `<span class="mv-note">Matched by file name only. Tick it if these are one movie.</span>` : ""}
-        <span class="mv-grow"></span><button class="mv-link" data-relook="${esc(c.key)}">Look again</button>
-        <button class="mv-btn mv-sm" data-makeone="${esc(c.key)}" ${runActive() ? "disabled" : ""}>${c.group ? "Add to it…" : "Make this movie…"}</button></div></div>`;
+      ${!r.scraped && !r.movie && !(r.choices || []).length ? `<div class="mv-note">${uiText("No record found. Only title and links will be kept.", "Aucune fiche trouvée. Seuls le titre et les liens seront conservés.")}</div>` : ""}
+      ${shortFile(c, d) ? `<div class="mv-note mv-warnt">${uiText("File", "Fichier")} ${fmtLong(durOf(shortFile(c, d).scene))}${uiText(", movie", ", film")} ${fmtLong(d.duration)}. ${uiText("This looks like one scene.","Il s’agit probablement d’une scène isolée.")}</div>` : ""}
+      <div class="mv-sh">${total && total >= c.scenes.length ? `${fmtN(c.scenes.length)} of ${fmtN(total)} scenes` : plural(c.scenes.length, "scene")}${total && total < c.scenes.length ? ` ${uiText("(ThePornDB lists", "(ThePornDB indique")} ${fmtN(total)})` : ""}${c.group ? ` · ${plural(c.scenes.filter((x) => x.inGroup).length, "is", "are")} ${uiText("in it already", "déjà associées")}` : ""}
+        <span class="mv-muted">${uiText("· numbers are their order in the movie", "· les numéros indiquent l’ordre des scènes")}</span></div>
+      ${rows.map((x) => `<div class="mv-srow"><input class="mv-num" data-num="${esc(c.key)}|${esc(x.id)}" value="${order.get(x.id)}" inputmode="numeric" aria-label="${uiText("Scene number", "Numéro de scène")}">
+        <a class="mv-sname" href="/scenes/${esc(x.id)}" data-go="/scenes/${esc(x.id)}">${esc(x.scene.title || (x.scene.files[0] && x.scene.files[0].basename) || `${uiText("Scene", "Scène")} ${x.id}`)}</a>
+        ${x.inGroup ? `<span class="mv-pill">${uiText("in it", "associée")}</span>` : ""}<span class="mv-tc">${durOf(x.scene) ? fmtTime(durOf(x.scene)) : ""}</span></div>`).join("")}
+      ${miss.map((x) => `<div class="mv-srow mv-miss"><span class="mv-num">${x.n}</span><span class="mv-sname">${esc(x.title || `${uiText("Scene", "Scène")} ${x.n}`)}${x.performers.length ? ` · ${esc(x.performers.join(", "))}` : ""}</span><span class="mv-pill">${uiText("not in your library", "absente de la bibliothèque")}</span></div>`).join("")}
+      <div class="mv-line mv-cfoot">${c.byName ? `<span class="mv-note">${uiText("Matched by file name only. Tick it if these are one movie.", "Nom de fichier uniquement. Coche si les scènes appartiennent au même film.")}</span>` : ""}
+        <span class="mv-grow"></span><button class="mv-link" data-relook="${esc(c.key)}">${uiText("Search again", "Relancer la recherche")}</button>
+        <button class="mv-btn mv-sm" data-makeone="${esc(c.key)}" ${runActive() ? "disabled" : ""}>${c.group ? uiText("Add to group…", "Ajouter au groupe…") : uiText("Create movie…", "Créer le film…")}</button></div></div>`;
   }
 
   // How a movie was found by name, or the closest few to pick from.
+  const editionFields = () => ({name:uiText("Title", "Titre"),date:"Date",studio_name:"Studio",duration:uiText("Duration", "Durée"),director:uiText("Director", "Réalisation"),front_image:uiText("Front", "Recto"),back_image:uiText("Back", "Verso"),synopsis:"Synopsis"});
+  const artField = k => k === "front_image" || k === "back_image";
+  function editionData(c,r) {
+    const d = mergeDetails(c.title, linksOf(c,r.pick), r.scraped, r.movie, S.parked);
+    const sources = {};
+    if (r.scraped) sources.scraped = mergeDetails("",[],r.scraped,null,S.parked);
+    if (r.scraped?.studio?.name && !r.scraped.studio.stored_id && lc(r.scraped.studio.name)!==lc(r.movie?.studio)) d.studio_id=null;
+    if (r.movie) sources.movie = mergeDetails("",[],null,r.movie,S.parked);
+    if (r.extra) sources.extra = mergeDetails("",[],r.extra.scraped,r.extra.movie,S.parked);
+    for (const [key,id] of Object.entries(r.fields || {})) {
+      if (!sources[id]?.[key]) continue;
+      d[key] = sources[id][key];
+      if (key === "studio_name") d.studio_id = sources[id].studio_id;
+    }
+    return {d,sources};
+  }
+  function editionPanel(c,r) {
+    const {d,sources} = editionData(c,r), g=c.group;
+    const names = {scraped:SRC_NAME[movieKeyOf(r.scraped?.urls?.[0])?.src] || uiText("Stash scraper", "Scraper Stash"),movie:r.movie?.sceneSource?SRC_NAME.tpdb_scene:"ThePornDB",extra:uiText("Other edition · ", "Autre édition · ")+(SRC_NAME[r.extra?.src] || "")};
+    const ids=Object.keys(sources), key=esc(c.key);
+    const hint=r.compareNote ? '<p role="status" class="mv-note">'+esc(r.compareNote)+'</p>' : "";
+    if (!ids.length) return hint;
+    const display=(k,v)=>k==="duration"?fmtLong(v):artField(k)?(v==="1"?uiText("Available · no cached preview", "Disponible · aperçu en cache indisponible"):`<img loading="lazy" referrerpolicy="no-referrer" src="${esc(v)}" alt="${editionFields()[k]}">`):esc(v);
+    const summary=[];
+    const rows=Object.entries(editionFields()).map(([k,label])=>{
+      const locked=g && (k==="name" || (k==="studio_name"?g.studio:artField(k)?hasCover(g[k+"_path"]):g[k]));
+      if (locked || !ids.some(id=>sources[id][k])) return "";
+      const chosen=r.fields?.[k] || ids.find(id=>sources[id][k] && sources[id][k]===d[k]);
+      if (chosen && d[k] && (!g || k!=="studio_name" || d.studio_id)) {
+        summary.push(`<li><strong>${label}</strong> · ${esc(names[chosen])} · ${artField(k)?uiText("Cover selected", "Jaquette sélectionnée"):display(k,d[k])}</li>`);
+      }
+      return `<div class="mv-field"><b>${label}</b>${ids.map(id=>{
+        const v=sources[id][k], active=id===chosen;
+        return v?`<button type="button" data-edition="${key}" data-field="${k}" data-source="${id}" aria-pressed="${active}"><small>${active?"✓ ":""}${esc(names[id])}</small>${display(k,v)}</button>`:'<span class="mv-muted">—</span>';
+      }).join("")}</div>`;
+    }).join("");
+    if (!rows) return hint;
+    const recap=`<details class="mv-recap"><summary>${uiText("Preview selected fields ·", "Aperçu des champs retenus ·")} ${summary.length}</summary><ul>${summary.join("")}</ul></details>`;
+    const cached=["front_image","back_image"].some(k=>r.scraped?.[k]==="1");
+    const reload=cached?`<button class="mv-link" data-edition="${key}" data-art="1" ${r.loadingExtra?"disabled":""}>${uiText("Show covers", "Afficher les jaquettes")}</button>`:"";
+    if(ids.length===1 && !r.extra) return hint+reload+recap;
+    return hint+`<section class="mv-compare" style="--cols:${ids.length}"><div class="mv-line"><b>${uiText("Choose metadata", "Choisir les métadonnées")}</b>${reload}<span class="mv-grow"></span><button class="mv-link" data-edition="${key}" data-reset="1">${uiText("Reset", "Réinitialiser")}</button></div>
+      <p class="mv-muted">${g?uiText("Only empty fields are shown. ", "Seuls les champs vides sont proposés. "):""}${uiText("Click a value to keep it. Links and tags come from the primary record.", "Clique sur la valeur à garder. Les liens et les tags restent ceux de la fiche principale.")}</p>
+      ${rows}<div class="mv-note">${uiText("Preview ·", "Aperçu ·")} ${[g?.name||d.name,g?.date||d.date,g?.studio?.name||d.studio_name].filter(Boolean).map(esc).join(" · ")}</div>${recap}</section>`;
+  }
+  function editionEvidence(c,x) {
+    const rows=[c.group,...c.scenes.map(s=>s.scene)].filter(Boolean);
+    const bits=[lc(c.title)===lc(x.title)?uiText("Exact title", "Titre exact"):uiText("Different title", "Titre différent")];
+    for(const [label,v,get] of [["Studio",x.studio,s=>s.studio?.name],[uiText("Year", "Année"),String(x.date||"").slice(0,4),s=>s.date?.slice(0,4)]]) {
+      const local=rows.map(get).filter(Boolean).map(lc);
+      if(v && local.length) bits.push(label+(local.includes(lc(v))?" identique":uiText(" to check", " à vérifier")));
+    }
+    const cast=new Set(rows.flatMap(s=>(s.performers||[]).map(p=>lc(p.name))));
+    if(cast.size && x.performers?.length) bits.push(uiText("Shared performers: ", "Interprètes en commun : ")+new Set(x.performers.map(p=>lc(p.name||p)).filter(n=>cast.has(n))).size);
+    return bits.join(" · ");
+  }
+  async function changeEdition(t) {
+    const {edition:key,field,source,compare}=t.dataset, r=S.look.get(key);
+    if (!r || r.state!=="ok") return;
+    if (t.dataset.ignore!=null || t.dataset.restore) {
+      if(t.dataset.restore) r.hidden=null;
+      else {
+        const i=Number(t.dataset.ignore);
+        (r.hidden ||= new Set()).add(i);
+        if(r.extra?.url===r.choices[i]?.url){
+          delete r.extra; delete r.compareNote;
+          for(const k of Object.keys(r.fields||{})) if(r.fields[k]==="extra") delete r.fields[k];
+        }
+      }
+      render(); return;
+    }
+    if (t.dataset.art) {
+      const c=key.startsWith("g:")?groupCand(groupById(key.slice(2))):candOf(key);
+      if(!c || r.loadingExtra) return;
+      r.loadingExtra=true; r.compareNote=uiText("Loading covers…", "Chargement des jaquettes…"); render();
+      try {
+        const fresh=await serverOp("lookup",{cand:JSON.stringify(candPayloadOf(c,r.pick))});
+        if(!fresh?.scraped || fresh.scraped.name!==r.scraped.name) throw Error();
+        const sides=["front_image","back_image"].filter(k=>r.scraped[k]==="1");
+        if(sides.some(k=>!fresh.scraped[k] || fresh.scraped[k]==="1")) throw Error();
+        for(const k of sides) r.scraped[k]=fresh.scraped[k];
+        r.compareNote="";
+      } catch { r.compareNote=uiText("Covers unavailable. Search again.", "Jaquettes indisponibles. Relance la recherche."); }
+      finally { r.loadingExtra=false; }
+    } else if (t.dataset.search) {
+      const c=key.startsWith("g:")?groupCand(groupById(key.slice(2))):candOf(key);
+      if(!c || r.loadingExtra) return;
+      r.loadingExtra=true; r.compareNote=uiText("Finding editions…", "Recherche des éditions…"); render();
+      try {
+        const response=await serverOp("lookup",{cand:JSON.stringify({...candPayloadOf(c,null),links:[]})});
+        if(!response) throw Error();
+        r.choices=response.choices||[]; r.hidden=null;
+        S.showChoices.add(key);
+        r.compareNote=r.choices.length?uiText("Select Compare to see an edition without replacing the record.", "Sélectionne Comparer pour consulter une édition sans remplacer la fiche."):uiText("No other editions found.", "Aucune autre édition trouvée.");
+      } catch { r.compareNote=uiText("Search unavailable. Try again later.", "Recherche indisponible. Réessaie plus tard."); }
+      finally { r.loadingExtra=false; }
+    } else if (compare!=null) {
+      const x=r.choices[Number(compare)], scene=x?.src==="tpdb_scene";
+      const link=scene?{src:x.src,url:x.url}:movieKeyOf(x?.url);
+      const c=key.startsWith("g:")?groupCand(groupById(key.slice(2))):candOf(key);
+      if(!link || r.loadingExtra) return;
+      r.loadingExtra=true; r.compareNote=uiText("Reading record…", "Lecture de la fiche…"); render();
+      try {
+        const response=await serverOp("lookup",{cand:JSON.stringify(scene?candPayloadOf(c,x):{title:x.title,links:[link],pick:x,scenes:[]})});
+        const movie=scene||link.src==="tpdb"?response?.movie:null, scraped=scene||link.src==="tpdb"?null:response?.scraped;
+        if(!movie && !scraped) throw Error();
+        r.extra={movie,scraped,url:link.url,src:link.src};
+        for(const k of Object.keys(r.fields||{})) if(r.fields[k]==="extra") delete r.fields[k];
+        r.compareNote=uiText("Comparing with ", "Comparaison avec ")+x.title+" · "+(x.date||uiText("unknown date", "date inconnue"));
+      } catch {r.compareNote=uiText("Record unavailable. Previous choices kept.", "Fiche indisponible. Les choix précédents sont conservés.");}
+      finally {r.loadingExtra=false;}
+    } else if(field) {
+      (r.fields ||= {})[field]=source;
+    } else r.fields={};
+    render();
+    if(field) Array.from(pageEl.querySelectorAll("[data-edition]")).find(b=>b.dataset.edition===key && b.dataset.field===field && b.dataset.source===source)?.focus({preventScroll:true});
+  }
+
   function nameBlock(c, r) {
     const p = r.pick, ch = r.choices || [];
     const open = S.showChoices.has(c.key);
-    let head = "";
-    if (p && !p.none) head = `<div class="mv-note">${p.auto ? "Matched by name" : "Your pick"} on ${esc(SRC_NAME[movieKeyOf(p.url)?.src] || "")}: “${esc(p.title)}”${p.auto ? ` (${Math.round(p.score * 100)}%)` : ""}.
-        ${ch.length ? `<button class="mv-link" data-notit="${esc(c.key)}">${open ? "hide the others" : p.auto ? "not it?" : "change"}</button>` : ""}</div>`;
-    else if (p && p.none) head = `<div class="mv-note">None of the matches. ${ch.length ? `<button class="mv-link" data-notit="${esc(c.key)}">${open ? "hide" : "show them again"}</button>` : ""}</div>`;
-    else if (ch.length) head = `<div class="mv-pickhead">${ic("search")}<b>Which movie is this?</b><span class="mv-muted">Pick the right one.</span></div>`;
-    else if ((r.searched || []).length && !r.scraped && !r.movie) head = `<div class="mv-note">Not found on ${esc(r.searched.map((x) => SRC_NAME[x]).join(" or "))}. You can paste a link later.</div>`;
-    // the whole card is the pick target (a click, or Enter or Space when
-    // focused); the title still opens the movie's page on the site
-    const list = ch.length && (open || !p) ? `<div class="mv-choices">${ch.map((x, i) => `<div class="mv-choice" data-usepick="${esc(c.key)}|${i}" role="button" tabindex="0" title="Use this one">
-        <div class="mv-cov mv-sm">${x.cover ? `<img src="${esc(x.cover)}" alt="" loading="lazy">` : ic("film")}</div>
-        <div class="mv-cmain"><a class="mv-sname" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>
-          <div class="mv-csub"><span class="mv-pill">${esc(SRC_NAME[x.src])}</span> ${Math.round(x.score * 100)}%
-            ${[x.studio, String(x.date || "").slice(0, 4), x.duration ? fmtLong(x.duration) : ""].filter(Boolean).map(esc).join(" · ")}</div></div>
-        <span class="mv-btn mv-sm mv-use">Use this</span></div>`).join("")}
-        <button class="mv-link" data-nopick="${esc(c.key)}">None of these</button></div>` : "";
-    return head + list;
+    const linked=c.links.length>0 && !!(r.movie || r.scraped);
+    const label=p?.none?uiText("No match selected", "Aucune proposition retenue"):p?(p.auto?uiText("Automatic suggestion", "Proposition automatique"):uiText("Selected edition", "Édition retenue"))+" · "+p.title:ch.length?uiText("Compare editions", "Comparer les éditions"):"";
+    const head=label?`<div class="mv-line"><b>${esc(label)}</b>${p && ch.length?`<button class="mv-link" data-notit="${esc(c.key)}">${open?uiText("Hide editions", "Masquer les éditions"):uiText("Compare editions", "Comparer les éditions")}</button>`:""}</div>`:"";
+    const card=(x,i)=>{
+      const scene=x.src==="tpdb_scene", key=esc(c.key);
+      const cmp=reviews.get(reviewKey(c,r))?.comparison;
+      const verified=cmp && cmp.url===x.url && cmp.verified===c.scenes.length && cmp.common===cmp.expected && !cmp.extra;
+      const reasons=(x.evidence||[editionEvidence(c,x)]).map(v=>{
+        if(verified && /^(Correspondance individuelle|Check individual scene matches)/.test(v)) v="✓ "+cmp.verified+uiText(" scenes with both fingerprints · ", " scènes à double empreinte · ")+cmp.common+"/"+cmp.expected+uiText(" performers", " interprètes");
+        const warn=/différent|à vérifier|^0 interprète|different|to check|^0 shared|^check /i.test(v);
+        return `<small class="mv-reason ${warn?"mv-caution":""}">${warn?"⚠":"·"} ${esc(v)}</small>`;
+      }).join("");
+      const canCreate=scene && !linked && !c.group && c.scenes.length>1;
+      const url=/^https?:\/\//i.test(x.url)?x.url:"";
+      const active=p?.url===x.url || c.links.some(l=>l.url===url), score=Number.isFinite(x.score)?Math.round(x.score*100+(verified?10-(x.points?.cast||0):0))+" %":"";
+      const compare=!active && (scene || movieKeyOf(x.url));
+      return `<article class="mv-choice ${x.probable?"mv-probable":""}"><div class="mv-cov">${x.cover?`<img src="${esc(x.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:ic("film")}</div>
+        <div><a href="${esc(url)}" target="_blank" rel="noreferrer"><b>${esc(x.title)}</b></a>${x.studio?" — "+esc(x.studio):""}
+        <div>${x.probable?`<strong class="mv-likely">${uiText("✓ Likely match ·", "✓ Correspondance probable ·")} </strong>`:""}${score}</div>
+        <small>${esc(SRC_NAME[x.src]||x.src)}${x.date?" · "+esc(x.date):""}${!scene && x.duration?" · "+fmtLong(x.duration):""}</small>
+        ${reasons}</div>
+        <div class="mv-line">
+        ${compare?`<button class="mv-link" data-edition="${key}" data-compare="${i}" ${r.loadingExtra?"disabled":""}>${scene?uiText("Compare metadata", "Comparer les métadonnées"):uiText("Compare", "Comparer")}</button>`:""}
+        ${linked && !active || scene && !c.group && !canCreate?"":`<button class="mv-btn mv-sm" data-usepick="${key}|${i}" ${canCreate?'data-create="1"':""} ${active||runActive()?"disabled":""}>${active?uiText("✓ Selected", "✓ Retenue"):canCreate?uiText("Create movie…", "Créer le film…"):uiText("Choose", "Choisir")}</button>`}
+        ${!active?`<button class="mv-link" data-edition="${key}" data-ignore="${i}">${uiText("Ignore", "Ignorer")}</button>`:""}</div></article>`;
+    };
+    const grid=weak=>ch.map((x,i)=>!!x.weak===weak && !r.hidden?.has(i)?card(x,i):"").join("");
+    const n=ch.filter((x,i)=>x.weak && !r.hidden?.has(i)).length;
+    const list=ch.length && (open || !p)?`<div class="mv-choices">${grid(false)}</div>
+      ${n?`<details class="mv-weak"><summary>${uiText("Weak matches (", "Correspondances faibles (")}${n})</summary><div class="mv-choices">${grid(true)}</div></details>`:""}
+      ${r.hidden?.size?`<button class="mv-link" data-edition="${esc(c.key)}" data-restore="1">${uiText("Show ignored editions (", "Réafficher les éditions ignorées (")}${r.hidden.size})</button>`:""}
+      ${linked?uiText("Existing links kept. Compare records to fill missing fields.", "Liens existants conservés. Compare les fiches pour compléter les champs."):`<button class="mv-link" data-nopick="${esc(c.key)}">${uiText("None of these editions", "Aucune de ces éditions")}</button>`}`:"";
+    const search=!ch.length && (r.movie||r.scraped)?`<button class="mv-link" data-edition="${esc(c.key)}" data-search="1" ${r.loadingExtra?"disabled":""}>${uiText("Find other editions", "Rechercher d’autres éditions")}</button>`:"";
+    return head+search+list+editionPanel(c,r);
   }
   async function repick(key, pick) {
     const c = key.startsWith("g:") ? groupCand(groupById(key.slice(2)) || {}) : candOf(key);
@@ -3288,8 +4029,8 @@
   }
   const canLook = (g) => groupCand(g).links.length > 0 || !!g.name;
   function renderFocus() {
-    const back = `<div class="mv-line"><button class="mv-link" data-act="unfocus">← All movies</button></div>`;
-    if (!S.focus) return `${back}${loadingHtml("Reading your movie…")}`;
+    const back = `<div class="mv-line"><button class="mv-link" data-act="unfocus">${uiText("← All movies", "← Tous les films")}</button></div>`;
+    if (!S.focus) return `${back}${loadingHtml(uiText("Reading your movie…", "Lecture du film…"))}`;
     S.gopen = S.focus.id;
     return back + groupRow(S.focus);
   }
@@ -3300,18 +4041,18 @@
     const list = S.gfilter === "gaps" ? withGaps : S.gfilter === "nolink" ? G.filter((g) => !linked(g)) : G;
     const sel = list.filter((g) => S.gsel.has(g.id));
     const target = sel.length ? sel : list.filter((g) => gaps(g).length && canLook(g));
-    if (!G.length) return emptyHtml("No movies yet.", "Make them from your scenes in Find.");
-    return `<div class="mv-hero"><b role="heading" aria-level="2">${plural(G.length, "movie")}</b><span class="mv-muted">${fmtN(withGaps.length)} missing details</span></div>
+    if (!G.length) return emptyHtml(uiText("No groups.", "Aucun groupe."), uiText("Open Identify to search for movies.", "Ouvre Identifier pour rechercher des films."));
+    return `<div class="mv-hero"><b role="heading" aria-level="2">${uiText("Records to complete", "Fiches à compléter")}</b><span class="mv-muted">${fmtN(withGaps.length)} ${uiText("incomplete out of", "fiches incomplètes sur")} ${G.length} ${uiText("groups","groupes")}</span></div>
       <div class="mv-tbar">
-        <button class="mv-chip${S.gfilter === "gaps" ? " on" : ""}" data-gf="gaps">Missing details ${fmtN(withGaps.length)}</button>
-        <button class="mv-chip${S.gfilter === "nolink" ? " on" : ""}" data-gf="nolink">No link ${fmtN(G.filter((g) => !linked(g)).length)}</button>
-        <button class="mv-chip${S.gfilter === "all" ? " on" : ""}" data-gf="all">All ${fmtN(G.length)}</button>
-        <span class="mv-grow"></span><button class="mv-link" data-act="gselall">select all shown</button><button class="mv-link" data-act="gselnone">none</button></div>
-      ${list.length ? list.slice(0, S.gshown).map(groupRow).join("") : S.gfilter === "gaps" ? emptyHtml("Every movie has its details.", "All shows every movie.")
-        : emptyHtml("Nothing here.", "Another filter shows the rest.")}
-      ${list.length > S.gshown ? `<button class="mv-btn mv-more" data-act="gmore">Show more</button>` : ""}
-      ${target.length ? `<div class="mv-apply" role="navigation" aria-label="Fill in movies"><span class="mv-muted">${sel.length ? `${plural(sel.length, "movie")} selected` : `${plural(target.length, "movie")} to fill in`}</span><span class="mv-grow"></span>
-        <button class="mv-btn mv-pri" data-act="fillsel" ${S.busy || runActive() ? "disabled" : ""}>${ic("check")} Fill in ${fmtN(target.length)}…</button></div>` : ""}`;
+        <button class="mv-chip${S.gfilter === "gaps" ? " on" : ""}" data-gf="gaps">${uiText("Incomplete", "Incomplètes")} ${fmtN(withGaps.length)}</button>
+        <button class="mv-chip${S.gfilter === "nolink" ? " on" : ""}" data-gf="nolink">${uiText("No link", "Sans lien")} ${fmtN(G.filter((g) => !linked(g)).length)}</button>
+        <button class="mv-chip${S.gfilter === "all" ? " on" : ""}" data-gf="all">${uiText("All", "Toutes")} ${fmtN(G.length)}</button>
+        <span class="mv-grow"></span><button class="mv-link" data-act="gselall">${uiText("Select all", "Tout sélectionner")}</button><button class="mv-link" data-act="gselnone">${uiText("Clear", "Effacer")}</button></div>
+      ${list.length ? list.slice(0, S.gshown).map(groupRow).join("") : S.gfilter === "gaps" ? emptyHtml(uiText("No incomplete records.", "Aucune fiche à compléter."), uiText("The All filter shows every group.", "Le filtre Toutes affiche tous les groupes."))
+        : emptyHtml(uiText("No results.", "Aucun résultat."), uiText("Try a different filter.", "Essaie un autre filtre."))}
+      ${list.length > S.gshown ? `<button class="mv-btn mv-more" data-act="gmore">${uiText("Show more", "Afficher plus")}</button>` : ""}
+      ${target.length ? `<div class="mv-apply" role="navigation" aria-label="${uiText("Fill in movies", "Compléter les films")}"><span class="mv-muted">${sel.length ? `${plural(sel.length, "groupe")} ${uiText("selected", "sélectionnés")}` : `${plural(target.length, "groupe")} ${uiText("to complete", "à compléter")}`}</span><span class="mv-grow"></span>
+        <button class="mv-btn mv-pri" data-act="fillsel" ${S.busy || runActive() ? "disabled" : ""}>${ic("check")} ${uiText("Complete", "Compléter")} ${fmtN(target.length)}…</button></div>` : ""}`;
   }
   function groupRow(g) {
     const gp = gaps(g), open = S.gopen === g.id;
@@ -3320,38 +4061,40 @@
     const on = S.gsel.has(g.id);
     return `<div class="mv-card mv-grp">
       <div class="mv-crow" data-gopen="${esc(g.id)}">
-        <button class="mv-box" data-gsel="${esc(g.id)}" aria-label="${on ? "Unselect" : "Select"}">${on ? ic("check") : ""}</button>
+        <button class="mv-box" data-gsel="${esc(g.id)}" aria-label="${on ? uiText("Unselect", "Désélectionner") : uiText("Select", "Sélectionner")}">${on ? ic("check") : ""}</button>
         <div class="mv-cov">${hasCover(g.front_image_path) ? `<img src="${esc(g.front_image_path)}" alt="" loading="lazy">` : ic("film")}</div>
-        <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(g.name)}</b>${gp.length ? "" : `<span class="mv-st" style="--c:var(--gr)">Complete</span>`}</div>
+        <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(g.name)}</b>${gp.length ? "" : `<span class="mv-st" style="--c:var(--gr)">${uiText("Complete", "Complet")}</span>`}</div>
           <div class="mv-csub">${plural((g.scenes || []).length, "scene")}${total ? ` · ${fmtLong(total)}` : ""}${g.date ? ` · ${esc(String(g.date).slice(0, 4))}` : ""}
-            ${gp.length ? `<span class="mv-muted">· missing ${esc(gp.join(", "))}</span>` : ""}</div></div>
-        <span class="mv-more2">${open ? "Hide" : "Details"}</span>
-        <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? "Hide" : "Details of"} ${esc(g.name)}">${ic("chev")}</button></div>
+            ${gp.length ? `<span class="mv-muted">${uiText("· Missing ·", "· Manque ·")} ${esc(gp.map(k=>({cover:uiText("front cover","recto"),director:uiText("director", "réalisation"),length:uiText("duration", "durée")}[k]||k)).join(", "))}</span>` : ""}</div></div>
+        <span class="mv-more2">${open ? uiText("Close", "Fermer") : uiText("Details", "Détails")}</span>
+        <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? uiText("Close", "Fermer") : uiText("Details for", "Détails de")} ${esc(g.name)}">${ic("chev")}</button></div>
       ${open ? groupDetail(g, r) : ""}</div>`;
   }
   function groupDetail(g, r) {
     const c = groupCand(g);
     let found = "";
-    if (r && r.state === "busy") found = `<div class="mv-muted">Looking it up…</div>`;
+    if (r && r.state === "busy") found = `<div class="mv-muted">${uiText("Searching…", "Recherche en cours…")}</div>`;
     else if (r && r.state === "err") found = `<div class="mv-err">${esc(r.err)}</div>`;
     else if (r && r.state === "ok") {
-      const d = mergeDetails(g.name, linksOf(c, r.pick), r.scraped, r.movie, S.parked);
+      const {d} = editionData(c,r);
       const { what } = gapFill(g, d);
-      found = `${nameBlock(c, r)}<div class="mv-line">${what.length ? `Would add: ${esc(what.join(", "))}.` : "Nothing to add from what was found."}
-        ${what.length ? `<button class="mv-btn mv-pri" data-fill="${esc(g.id)}" ${S.busy || runActive() ? "disabled" : ""}>${ic("check")} Fill in…</button>` : ""}</div>
+      found = `${nameBlock(c, r)}<div class="mv-line">${what.length ? `${uiText("Fields to complete:", "Champs à compléter :")} ${esc(what.map(k=>({length:uiText("duration", "durée"),director:uiText("director", "réalisation"),cover:uiText("front cover","recto"),"back cover":uiText("back cover","verso"),links:uiText("links","liens")}[k]||k)).join(", "))}.` : uiText("Nothing to add.", "Aucune donnée à compléter.")}
+        ${what.length ? `<button class="mv-btn mv-pri" data-fill="${esc(g.id)}" ${S.busy || runActive() ? "disabled" : ""}>${ic("check")} ${uiText("Complete…", "Compléter…")}</button>` : ""}</div>
         ${r.notes && r.notes.length ? `<div class="mv-note">${esc(r.notes.join(" · "))}</div>` : ""}`;
     }
     const rows = (g.scenes || []).map((s) => ({ s, idx: ((s.groups || []).find((x) => String(x.group.id) === g.id) || {}).scene_index }))
       .sort((a, b) => (a.idx ?? 999) - (b.idx ?? 999));
     return `<div class="mv-cbody">
-      ${found || `<div class="mv-line">${canLook(g) ? `<button class="mv-btn" data-glook="${esc(g.id)}">${ic("search")} Look it up</button>` : ""}
-        <span class="mv-muted">${c.links.length ? `From ${esc([...new Set(c.links.map((l) => SRC_NAME[l.src]))].join(", "))}` : canLook(g) ? "By its name" : "No link yet. Paste one below."}</span></div>`}
-      <div class="mv-line"><input class="mv-input" data-a="paste" placeholder="Paste a link to this movie" value="${esc(S.gopen === g.id ? S.paste : "")}">
-        <button class="mv-btn" data-addurl="${esc(g.id)}">Add link</button></div>
-      <div class="mv-sh">Scene order</div>
-      ${rows.map(({ s, idx }) => `<div class="mv-srow"><input class="mv-num" data-gnum="${esc(g.id)}|${esc(s.id)}" value="${idx ?? ""}" inputmode="numeric" aria-label="Scene number">
-        <a class="mv-sname" href="/scenes/${esc(s.id)}" data-go="/scenes/${esc(s.id)}">${esc(s.title || (s.files[0] && s.files[0].basename) || `Scene ${s.id}`)}</a><span class="mv-tc">${durOf(s) ? fmtTime(durOf(s)) : ""}</span></div>`).join("")}
-      <div class="mv-line"><button class="mv-btn" data-saveorder="${esc(g.id)}">Save order</button><a class="mv-btn" href="/groups/${esc(g.id)}" data-go="/groups/${esc(g.id)}">Open in Stash</a></div></div>`;
+      ${matchPanel(g)}
+      ${rows.length && rows.length<=100?reviewPanel(c,{},rows.map(({s})=>({id:String(s.id)})),new Map(rows.map(({s,idx})=>[String(s.id),idx]))):""}
+      ${found || `<div class="mv-line">${canLook(g) ? `<button class="mv-btn" data-glook="${esc(g.id)}">${ic("search")} ${uiText("Find metadata", "Rechercher les métadonnées")}</button>` : ""}
+        <span class="mv-muted">${c.links.length ? `Source · ${esc([...new Set(c.links.map((l) => SRC_NAME[l.src]))].join(", "))}` : canLook(g) ? uiText("By title", "Par titre") : uiText("Add a link below.", "Ajoute un lien ci-dessous.")}</span></div>`}
+      <div class="mv-line"><input class="mv-input" data-a="paste" placeholder="${uiText("Paste movie URL", "Coller le lien du film")}" value="${esc(S.gopen === g.id ? S.paste : "")}">
+        <button class="mv-btn" data-addurl="${esc(g.id)}">${uiText("Add link", "Ajouter le lien")}</button></div>
+      <div class="mv-sh">${uiText("Scene order", "Ordre des scènes")}</div>
+      ${rows.map(({ s, idx }) => `<div class="mv-srow"><input class="mv-num" data-gnum="${esc(g.id)}|${esc(s.id)}" value="${idx ?? ""}" inputmode="numeric" aria-label="${uiText("Scene number", "Numéro de scène")}">
+        <a class="mv-sname" href="/scenes/${esc(s.id)}" data-go="/scenes/${esc(s.id)}">${esc(s.title || (s.files[0] && s.files[0].basename) || `${uiText("Scene", "Scène")} ${s.id}`)}</a><span class="mv-tc">${durOf(s) ? fmtTime(durOf(s)) : ""}</span></div>`).join("")}
+      <div class="mv-line"><button class="mv-btn" data-saveorder="${esc(g.id)}">${uiText("Save order", "Enregistrer l’ordre")}</button><a class="mv-btn" href="/groups/${esc(g.id)}" data-go="/groups/${esc(g.id)}">${uiText("Open in Stash", "Ouvrir dans Stash")}</a></div></div>`;
   }
 
   // ── Chapters tab: find them for every whole-movie file, then review ─────
@@ -3390,7 +4133,7 @@
           if (!m.has(String(x.scene.id)) || legacy.filter((y) => y.scene === String(x.scene.id)).length > m.get(String(x.scene.id))) m.set(String(x.scene.id), legacy.filter((y) => y.scene === String(x.scene.id)).length);
         }
       }
-    } catch (e) { S.msg = `Could not read your chapters: ${e.message}`; }
+    } catch (e) { S.msg = `${uiText("Could not read your chapters:", "Lecture des chapitres impossible :")} ${e.message}`; }
     CB.counts = m; CB.legacy = legacy; CB.loading = false;
     render();
   }
@@ -3410,7 +4153,7 @@
     render();
     const batchId = `b${Date.now()}`;
     const tagId = await chapterTag(false);
-    const entry = { id: batchId, at: Date.now(), kind: "chapters", label: `Moved ${plural(legacy.length, "chapter")} out of markers`, groups: [], scenes: [],
+    const entry = { id: batchId, at: Date.now(), kind: "chapters", label: `${uiText("Moved", "Transféré")} ${plural(legacy.length, "chapter")} ${uiText("out of markers", "depuis les marqueurs")}`, groups: [], scenes: [],
       chapters: [], markers: { made: [], changed: [], removed: [] } };
     let msg = "", err = false;
     try {
@@ -3432,16 +4175,16 @@
               tag_ids: x.tag_ids || [], end_seconds: x.end_seconds ?? null });
           }
           CB.counts.set(scene, mergeChapters(before, marks).length);
-        } catch (e) { CB.moving.failed += 1; log(`move chapters, scene ${scene}: ${e.message}`, "error"); }
+        } catch (e) { CB.moving.failed += 1; log(`${uiText("move chapters, scene", "transfert de chapitres, scène")} ${scene}: ${e.message}`, "error"); }
         CB.moving.done += 1;
         render();
       }
       await patchBatch(batchId, (b) => ({ ...b, chapters: entry.chapters, markers: entry.markers }));
-      msg = CB.moving.failed ? `Moved, but ${plural(CB.moving.failed, "scene")} could not be: their markers were left.` : `Moved ${plural(legacy.length, "chapter")}. The markers are gone.`;
+      msg = CB.moving.failed ? `${uiText("Moved, but", "Transféré, sauf")} ${plural(CB.moving.failed, "scene")} ${uiText("could not be: their markers were left.", "dont les marqueurs ont été conservés.")}` : `${uiText("Moved", "Transféré")} ${plural(legacy.length, "chapter")}. The markers are gone.`;
       err = !!CB.moving.failed;
-    } catch (e) { msg = `Not moved: ${e.message}`; err = true; }
+    } catch (e) { msg = `${uiText("Not moved:", "Non transféré :")} ${e.message}`; err = true; }
     CB.moving = null; CB.counts = null;      // read again
-    noteMsg(msg, err, err ? null : { label: "Undo", fn: () => undo(batchId) });
+    noteMsg(msg, err, err ? null : { label: uiText("Undo", "Annuler"), fn: () => undo(batchId) });
   }
   // Where a movie's scenes start: Adult Empire's page and ThePornDB, through
   // the server part; kept a month like other look-ups.
@@ -3461,7 +4204,7 @@
       const src = await chapterSources(f.g, c);
       const g = suggestChapters(src.ae, src.movie, durOf(f.s));
       CB.res.set(f.key, g.rows.length ? { state: g.kind, rows: g.rows, from: g.from }
-        : { state: "none", why: src.ae || src.movie ? "No scene times." : "Not found." });
+        : { state: "none", why: src.ae || src.movie ? uiText("No scene times.", "Aucun horaire de scène.") : uiText("Not found.", "Introuvable.") });
     } catch (e) { CB.res.set(f.key, { state: "none", why: e.message }); }
   }
   // "Check while watching": the suggestions go with the scene, in local
@@ -3495,7 +4238,7 @@
     render();
     const batchId = `b${Date.now()}`;
     try {
-      await updateLog((L) => L.concat({ id: batchId, at: Date.now(), kind: "chapters", label: `Chapters for ${plural(items.length, "movie")}`, groups: [], scenes: [], chapters: [] }));
+      await updateLog((L) => L.concat({ id: batchId, at: Date.now(), kind: "chapters", label: `${uiText("Chapters for", "Chapitres pour")} ${plural(items.length, "movie")}`, groups: [], scenes: [], chapters: [] }));
       const done = [];
       for (const [k, r] of items) {
         try {
@@ -3503,19 +4246,19 @@
           done.push({ scene: k, before: [] });     // only files without chapters are offered
           CB.res.set(k, { state: "saved", n: r.rows.length });
           CB.counts.set(k, r.rows.length);
-        } catch (e) { CB.res.set(k, { ...r, why: `Not saved: ${e.message}` }); }
+        } catch (e) { CB.res.set(k, { ...r, why: `${uiText("Not saved:", "Non enregistré :")} ${e.message}` }); }
         CB.saving.done += 1;
         render();
       }
       await patchBatch(batchId, (b) => ({ ...b, chapters: done }));
-    } catch (e) { S.msg = `Not saved: ${e.message}`; }
+    } catch (e) { S.msg = `${uiText("Not saved:", "Non enregistré :")} ${e.message}`; }
     CB.saving = null;
     render();
   }
-  const CB_KIND = { exact: ["Exact", "gr", ""], estimated: ["Estimated", "ye", "Check it."],
-    none: ["Not found", "tx2", ""], saved: ["Saved", "gr", ""], skipped: ["Skipped", "tx2", ""] };
+  const CB_KIND = { exact: ["Exact", "gr", ""], estimated: [uiText("Estimated", "Estimation"), "ye", uiText("Check it.", "À vérifier.")],
+    none: [uiText("Not found", "Introuvable"), "tx2", ""], saved: [uiText("Saved", "Enregistré"), "gr", ""], skipped: [uiText("Skipped", "Ignoré"), "tx2", ""] };
   function renderChapters() {
-    if (!CB.counts) { loadChapterCounts(); return loadingHtml("Reading your chapters…"); }
+    if (!CB.counts) { loadChapterCounts(); return loadingHtml(uiText("Reading your chapters…", "Lecture des chapitres…")); }
     const files = chapterFiles();
     const r = (f) => CB.res.get(f.key);
     const has = (f) => CB.counts.get(f.key);
@@ -3527,49 +4270,49 @@
     kinds.todo = files.filter((f) => !has(f) && !r(f));
     CB.filter = chapterFilter(kinds, CB.filter);
     const list = kinds[CB.filter];
-    if (!files.length) return emptyHtml("No whole-movie files yet.", "On any scene, C adds a chapter.");
+    if (!files.length) return emptyHtml(uiText("No whole-movie files yet.", "Aucun fichier de film complet."), uiText("On any scene, C adds a chapter.", "Dans une scène, C ajoute un chapitre."));
     const chip = (k, l) => (kinds[k].length ? `<button class="mv-chip${CB.filter === k ? " on" : ""}" data-cbf="${k}">${l} ${fmtN(kinds[k].length)}</button>` : "");
     const legacyN = (CB.legacy || []).length;
-    return `<div class="mv-hero"><b role="heading" aria-level="2">${plural(files.length, "whole-movie file")}</b><span class="mv-muted">${fmtN(kinds.done.length)} with chapters</span></div>
-      ${CB.moving ? `<div class="mv-card mv-busy">Moving chapters out of markers · ${fmtN(CB.moving.done)} of ${fmtN(CB.moving.total)}…</div>`
-        : legacyN ? `<div class="mv-card mv-warnc"><div class="mv-ch"><b>${plural(legacyN, "chapter")} ${legacyN === 1 ? "is a marker" : "are markers"}</b><span class="mv-grow"></span>
-          <button class="mv-btn mv-pri mv-sm" data-act="cbmove">Move them</button></div>
-          <div class="mv-note">Earlier versions saved chapters as markers, and Stash makes previews for markers. Move them into the scenes' chapter field; the markers are then deleted. Undo is in History.</div></div>` : ""}
+    return `<div class="mv-hero"><b role="heading" aria-level="2">${plural(files.length, uiText("whole-movie file", "fichier de film complet"))}</b><span class="mv-muted">${fmtN(kinds.done.length)} ${uiText("with chapters", "avec chapitres")}</span></div>
+      ${CB.moving ? `<div class="mv-card mv-busy">${uiText("Moving chapters out of markers ·", "Transfert des chapitres depuis les marqueurs ·")} ${fmtN(CB.moving.done)} of ${fmtN(CB.moving.total)}…</div>`
+        : legacyN ? `<div class="mv-card mv-warnc"><div class="mv-ch"><b>${plural(legacyN, "chapter")} ${legacyN === 1 ? uiText("is a marker", "est un marqueur") : uiText("are markers", "sont des marqueurs")}</b><span class="mv-grow"></span>
+          <button class="mv-btn mv-pri mv-sm" data-act="cbmove">${uiText("Move them", "Transférer")}</button></div>
+          <div class="mv-note">${uiText("Earlier versions saved chapters as markers, and Stash makes previews for markers. Move them into the scenes' chapter field; the markers are then deleted. Undo is in History.", "Les anciennes versions utilisaient des marqueurs pour les chapitres. Stash en génère des aperçus. Le transfert copie les chapitres dans le champ de la scène puis supprime les marqueurs. Annulation dans Historique.")}</div></div>` : ""}
 
-      ${CB.run ? `<div class="mv-card"><div class="mv-ch"><b>Finding chapters · ${fmtN(CB.run.done)} of ${fmtN(CB.run.total)}</b><span class="mv-grow"></span>
-          <button class="mv-btn mv-sm" data-act="cbstop">Stop</button></div><div class="mv-track"><i style="width:${Math.round((CB.run.done / CB.run.total) * 100)}%"></i></div>
-          <div class="mv-note">Nothing is saved yet.</div></div>`
-        : kinds.todo.length ? `<div class="mv-line"><button class="mv-btn mv-pri" data-act="cbfind">${ic("search")} Find chapters for ${fmtN(kinds.todo.length)}</button>
-          <span class="mv-muted">You review them before anything is saved.</span></div>` : ""}
-      ${CB.saving ? `<div class="mv-card mv-busy">Saving ${fmtN(CB.saving.done)} of ${fmtN(CB.saving.total)}…</div>` : ""}
-      <div class="mv-tbar">${chip("review", "To review")}${chip("exact", "Exact")}${chip("estimated", "Estimated")}${chip("none", "Not found")}${chip("todo", "Not looked up")}${chip("done", "Have chapters")}
+      ${CB.run ? `<div class="mv-card"><div class="mv-ch"><b>${uiText("Finding chapters ·", "Recherche des chapitres ·")} ${fmtN(CB.run.done)} of ${fmtN(CB.run.total)}</b><span class="mv-grow"></span>
+          <button class="mv-btn mv-sm" data-act="cbstop">${uiText("Stop", "Arrêter")}</button></div><div class="mv-track"><i style="width:${Math.round((CB.run.done / CB.run.total) * 100)}%"></i></div>
+          <div class="mv-note">${uiText("Nothing is saved yet.", "Aucun enregistrement pour le moment.")}</div></div>`
+        : kinds.todo.length ? `<div class="mv-line"><button class="mv-btn mv-pri" data-act="cbfind">${ic("search")} ${uiText("Find chapters for", "Rechercher les chapitres pour")} ${fmtN(kinds.todo.length)}</button>
+          <span class="mv-muted">${uiText("You review them before anything is saved.", "Vérifie les résultats avant tout enregistrement.")}</span></div>` : ""}
+      ${CB.saving ? `<div class="mv-card mv-busy">${uiText("Saving", "Enregistrement")} ${fmtN(CB.saving.done)} of ${fmtN(CB.saving.total)}…</div>` : ""}
+      <div class="mv-tbar">${chip("review", uiText("To review", "À vérifier"))}${chip("exact", "Exact")}${chip("estimated", uiText("Estimated", "Estimation"))}${chip("none", uiText("Not found", "Introuvable"))}${chip("todo", uiText("Not looked up", "Non recherché"))}${chip("done", uiText("Have chapters", "Avec chapitres"))}
         <span class="mv-grow"></span>
-        ${kinds.exact.length && ["review", "exact"].includes(CB.filter) ? `<button class="mv-btn mv-sm" data-act="cbsaveexact" ${CB.saving ? "disabled" : ""}>Save all exact (${fmtN(kinds.exact.length)})</button>` : ""}
-        ${kinds.review.length && ["review", "estimated"].includes(CB.filter) ? `<button class="mv-btn mv-sm mv-pri" data-act="cbsaveall" ${CB.saving ? "disabled" : ""}>Save all ${fmtN(CB.filter === "estimated" ? kinds.estimated.length : kinds.review.length)}</button>` : ""}</div>
-      ${list.map((f) => chapterCard(f, r(f), has(f))).join("") || emptyHtml("Nothing here.", "Another filter shows the rest.")}`;
+        ${kinds.exact.length && ["review", "exact"].includes(CB.filter) ? `<button class="mv-btn mv-sm" data-act="cbsaveexact" ${CB.saving ? "disabled" : ""}>${uiText("Save all exact (", "Enregistrer les résultats exacts (")}${fmtN(kinds.exact.length)})</button>` : ""}
+        ${kinds.review.length && ["review", "estimated"].includes(CB.filter) ? `<button class="mv-btn mv-sm mv-pri" data-act="cbsaveall" ${CB.saving ? "disabled" : ""}>${uiText("Save all", "Tout enregistrer")} ${fmtN(CB.filter === "estimated" ? kinds.estimated.length : kinds.review.length)}</button>` : ""}</div>
+      ${list.map((f) => chapterCard(f, r(f), has(f))).join("") || emptyHtml(uiText("Nothing here.", "Aucun résultat."), uiText("Another filter shows the rest.", "Essaie un autre filtre."))}`;
   }
   function chapterCard(f, res, have) {
-    const name = f.s.title || (f.s.files[0] && f.s.files[0].basename) || `Scene ${f.s.id}`;
+    const name = f.s.title || (f.s.files[0] && f.s.files[0].basename) || `${uiText("Scene", "Scène")} ${f.s.id}`;
     const dur = durOf(f.s);
     const kind = res && CB_KIND[res.state];
-    const open = `<a class="mv-btn mv-sm" href="/scenes/${esc(f.key)}?mvchapters=1" data-go="/scenes/${esc(f.key)}?mvchapters=1" data-cbopen="${esc(f.key)}">${res && res.rows ? "Check while watching" : "Open"}</a>`;
+    const open = `<a class="mv-btn mv-sm" href="/scenes/${esc(f.key)}?mvchapters=1" data-go="/scenes/${esc(f.key)}?mvchapters=1" data-cbopen="${esc(f.key)}">${res && res.rows ? uiText("Check while watching", "Vérifier pendant la lecture") : uiText("Open", "Ouvrir")}</a>`;
     return `<div class="mv-card mv-chcard"><div class="mv-ch"><b>${esc(f.g.name)}</b>${kind ? `<span class="mv-st" style="--c:var(--${txCol(kind[1])})">${kind[0]}</span>` : ""}
         ${have ? `<span class="mv-st" style="--c:var(--gr)">${plural(have, "chapter")}</span>` : ""}<span class="mv-grow"></span><span class="mv-muted">${fmtLong(dur)}</span></div>
       ${name !== f.g.name ? `<div class="mv-csub">${esc(name)}</div>` : ""}
       ${res && res.rows ? `<div class="mv-cbar">${res.rows.map((x) => `<i style="left:${pinPct(x.seconds, dur)}%" title="${esc(x.title)} · ${fmtTime(x.seconds)}"></i>`).join("")}</div>
         <div class="mv-csub">${plural(res.rows.length, "chapter")}: ${res.rows.map((x) => fmtTime(x.seconds)).join(" · ")}</div>
-        <div class="mv-note">From ${esc(res.from || "")}.${kind[2] ? ` ${kind[2]}` : ""}</div>` : res && res.why ? `<div class="mv-note">${esc(res.why)}</div>` : ""}
-      <div class="mv-line mv-cfoot"><span class="mv-grow"></span>${res && res.state === "busy" ? `<span class="mv-muted">Looking it up…</span>` : ""}
-        ${open}${res && res.rows ? `<button class="mv-btn mv-sm" data-cbskip="${esc(f.key)}">Skip</button>
-        <button class="mv-btn mv-sm mv-pri" data-cbsave="${esc(f.key)}" ${CB.saving ? "disabled" : ""}>${ic("check")} Save ${plural(res.rows.length, "chapter")}</button>` : ""}</div></div>`;
+        <div class="mv-note">${uiText("From", "Depuis")} ${esc(res.from || "")}.${kind[2] ? ` ${kind[2]}` : ""}</div>` : res && res.why ? `<div class="mv-note">${esc(res.why)}</div>` : ""}
+      <div class="mv-line mv-cfoot"><span class="mv-grow"></span>${res && res.state === "busy" ? `<span class="mv-muted">${uiText("Searching…", "Recherche en cours…")}</span>` : ""}
+        ${open}${res && res.rows ? `<button class="mv-btn mv-sm" data-cbskip="${esc(f.key)}">${uiText("Skip", "Ignorer")}</button>
+        <button class="mv-btn mv-sm mv-pri" data-cbsave="${esc(f.key)}" ${CB.saving ? "disabled" : ""}>${ic("check")} ${uiText("Save", "Enregistrer")} ${plural(res.rows.length, "chapter")}</button>` : ""}</div></div>`;
   }
 
   // ── History ────────────────────────────────────────────────────────────────
 
   // Audit is read-only until a per-record preview is explicitly confirmed.
-  const auditUI = { filter: "all", query: "", selected: "", busy: false, events: null, error: "" };
+  const auditUI = { filter: "active", query: "", selected: "", busy: false, events: null, error: "" };
   const auditOp = command => serverOp("auditRepair", {command: JSON.stringify(command)});
-  function auditRows(groups) {
+  function auditRows(groups, labelFor=uiText) {
     const bySignature = new Map(), byLink = new Map(), byScene = new Map();
     const add = (map, key, row) => { if (!map.has(key)) map.set(key, []); map.get(key).push(row); };
     const rows = groups.map(g => {
@@ -3581,15 +4324,21 @@
       const row = {g, signature, slots, issues, conflicts, missing, twins: [], titles: new Set(), years: new Set()};
       if (slots.length && urls.length) add(bySignature, signature, row);
       for (const url of urls) add(byLink, movieKeyOf(url)?.key || url, row);
+      if (scenes.length === 1) {
+        const links = scenes[0].urls || [];
+        const web = links.some(u => /^https?:\/\/(?:www\.)?(?:theporndb\.net|data18\.com)\/scenes?\//i.test(u));
+        const film = [...urls,...links].some(u => ["adm","ade","afdb","tpdb","data18"].includes(movieKeyOf(u)?.src));
+        if (web && !film) issues.push(labelFor("Web scene · confirm movie", "Scène web · film à confirmer"));
+      }
       if (!g.date) missing.push("date");
       if (!g.studio) missing.push("studio");
-      if (!urls.length) missing.push("lien");
-      if (!hasCover(g.front_image_path)) missing.push("recto");
-      if (!hasCover(g.back_image_path)) missing.push("verso");
+      if (!urls.length) missing.push(labelFor("link","lien"));
+      if (!hasCover(g.front_image_path)) missing.push(labelFor("front","recto"));
+      if (!hasCover(g.back_image_path)) missing.push(labelFor("back","verso"));
       const noCast = scenes.filter(s => !s.performers?.length).length;
-      if (noCast) missing.push(noCast + " sans distribution");
+      if (noCast) missing.push(noCast + labelFor(" without cast", " sans distribution"));
       const numbers = slots.map(x => x[1]).filter(x => x != null);
-      if (new Set(numbers).size !== numbers.length) conflicts.add("Numéros de scène répétés");
+      if (new Set(numbers).size !== numbers.length) conflicts.add(labelFor("Repeated scene numbers", "Numéros de scène répétés"));
       for (const s of scenes) {
         add(byScene, String(s.id), row);
         if (!urls.length) continue;
@@ -3601,16 +4350,16 @@
       }
       const core = t => norm(t.replace(/,?\s+the$/i, "").replace(/^the\s+/i, ""));
       if (row.titles.size && ![...row.titles].some(t => core(t) === core(g.name)))
-        issues.push("Titre des fichiers différent");
+        issues.push(labelFor("File title differs", "Titre des fichiers différent"));
       if (g.date && [...row.years].some(y => Math.abs(Number(y) - Number(g.date.slice(0,4))) >= 3))
-        issues.push("Écart de date ≥ 3 ans");
+        issues.push(labelFor("Date differs by at least 3 years", "Écart de date ≥ 3 ans"));
       const studios = new Set(scenes.map(s => s.studio?.name).filter(Boolean));
       if (urls.length && studios.size === 1 && g.studio && norm([...studios][0]) !== norm(g.studio.name))
-        issues.push("Studio des scènes · " + [...studios][0]);
+        issues.push(labelFor("Scene studio · ", "Studio des scènes · ") + [...studios][0]);
       const sameLength = new Set();
       for (const s of scenes) {
         const sec = s.files?.[0]?.duration;
-        if (sec && urls.length && sameLength.has(sec)) conflicts.add("Durées identiques à examiner");
+        if (sec && urls.length && sameLength.has(sec)) conflicts.add(labelFor("Identical durations to review", "Durées identiques à examiner"));
         sameLength.add(sec);
       }
       return row;
@@ -3619,7 +4368,7 @@
       family.sort((a,b) => Number(!!b.g.studio) - Number(!!a.g.studio) || Number(a.g.id) - Number(b.g.id));
       for (const row of family) row.twins = family.map(x => String(x.g.id));
     }
-    for (const [map, label] of [[byLink,"Lien commun, contenu différent"],[byScene,"Scène dans plusieurs groupes"]]) {
+    for (const [map, label] of [[byLink,labelFor("Shared link, different content", "Lien commun, contenu différent")],[byScene,labelFor("Scene in multiple groups", "Scène dans plusieurs groupes")]]) {
       for (const list of map.values()) if (list.length > 1) for (const row of list) {
         const other = list.filter(x => x.signature !== row.signature);
         if (other.length) row.conflicts.add(label + " · " + other.map(x => "#" + x.g.id).join(", "));
@@ -3627,10 +4376,146 @@
     }
     return rows.sort((a,b) => b.twins.length - a.twins.length || b.conflicts.size - a.conflicts.size || b.issues.length - a.issues.length || +a.g.id - +b.g.id);
   }
+  // An accepted edition only resolves identification warnings. A changed
+  // title, source, year, scene, or studio invalidates the previous decision.
+  function auditEvidence(r) {
+    return JSON.stringify([r.signature,r.g.date,r.g.studio?.id,r.g.studio?.name,r.stableIssues||r.issues,
+      (r.g.scenes||[]).map(s=>[s.id,s.studio?.name,s.files?.[0]?.basename]).sort()]);
+  }
+  function reviewedRows() {
+    // Existing decisions were stored with French issue labels. Keep that storage format across languages.
+    const stable=new Map(auditRows(S.groups||[],(_,fr)=>fr).map(r=>[r.g.id,r.issues]));
+    return auditRows(S.groups||[]).map(r=>{
+      r.stableIssues=stable.get(r.g.id);
+      r.key="movies.audit.identity."+r.g.id;
+      r.verified=false;
+      try {r.verified=!!r.issues.length && localStorage.getItem(r.key)===auditEvidence(r);} catch (_) {}
+      r.pending=r.verified?[]:r.issues;
+      r.active=!!(r.pending.length||r.twins.length||r.conflicts.size);
+      return r;
+    });
+  }
+  function auditFeedback(r) {
+    const notes=[...r.pending,...r.conflicts];
+    if(r.twins.length)notes.push(uiText("Possible duplicate", "Doublon possible"));
+    return "#"+r.g.id+" · "+(notes.length?uiText("Check · ", "À vérifier · ")+notes.join(" · "):uiText("No active identification warnings.", "Identification sans alerte active."))+
+      (r.missing.length?uiText(" Missing data · ", " Données à compléter · ")+r.missing.join(", "):"");
+  }
 
   function auditButton(act, id, label, extra = "") {
     return '<button type="button" class="mv-btn mv-sm" data-act="audit-' + act + '" data-id="' + esc(id) + '" ' +
       extra + (auditUI.busy ? " disabled" : "") + ">" + esc(label) + "</button>";
+  }
+  const proofChecks = new Map();
+  function proofPanel(id) {
+    const {busy, data, note}=proofChecks.get(id)||{};
+    const button=(act,label)=>`<button type="button" class="mv-btn mv-sm" data-proof="${esc(id)}" data-mode="${act}" ${busy?"disabled":""}>${esc(label)}</button>`;
+    const labels={unknown:uiText("Insufficient fingerprints", "Empreintes insuffisantes"),ambiguous:uiText("Multiple matches", "Plusieurs correspondances"),endpoint:uiText("Check TPDB connection", "Vérifier la connexion TPDB"),weak:uiText("One fingerprint only", "Une seule empreinte"),fix:uiText("Needs correction", "À corriger"),ok:uiText("Verified", "Conforme")};
+    const image=(src,alt)=>src?`<img loading="lazy" referrerpolicy="no-referrer" alt="${esc(alt)}" src="${esc(src)}">`:"";
+    const people=names=>esc((names||[]).filter(Boolean).join(", ")||uiText("Unknown cast", "Distribution inconnue"));
+    const duration=v=>v?fmtTime(Math.round(v)):uiText("Unknown duration", "Durée inconnue");
+    const cards=(data?.rows||[]).map(r=>{
+      const from=(r.fromSlots||[]).map(x=>"nº "+x).join(", ")||uiText("unidentified", "non identifié");
+      const photo=/^https:\/\//i.test(r.image||"")?r.image:"";
+      return `<article class="mv-proofrow"><div class="mv-line"><b>${uiText("Local scene", "Scène locale")} ${r.slot??"–"} · ${labels[r.state]}</b>
+        <span class="mv-grow"></span>${esc((r.proof||[]).map(x=>x==="phash"?"pHash":"OSHash").join(" + "))}</div>
+        <div class="mv-proofpair"><div>${image("/scene/"+r.id+"/screenshot",uiText("Stash preview", "Aperçu Stash"))}
+          <b><a href="/scenes/${esc(r.id)}" target="_blank" rel="noopener">Stash #${esc(r.id)}</a> · ${duration(r.duration)}</b>
+          <div>${esc(r.title||uiText("Untitled", "Sans titre"))}</div><small>${people(r.cast)}</small></div>
+          <div>${image(photo,uiText("TPDB preview", "Aperçu TPDB"))}<b>${r.number?uiText("TPDB # ", "TPDB nº ")+r.number+" · "+duration(r.seconds):uiText("Check source", "Source à vérifier")}</b>
+          <div>${esc(r.remote||"")}</div><small>${people(r.people)}</small></div></div>
+        ${r.state==="fix"?`<div class="mv-note">${uiText("Current link ·", "Lien actuel ·")} ${esc(from)} ${uiText("→ TPDB #", "→ TPDB nº")} ${r.number} · ${r.fields.map(k=>k==="urls"?"URL":"identifiant").join(" et ")}</div>`:""}</article>`;
+    }).join("");
+    return `<div class="mv-proof"><div class="mv-line">${button("preview",busy?uiText("Checking…", "Vérification…"):data?uiText("Recheck fingerprints", "Revérifier les empreintes"):uiText("Check fingerprints", "Vérifier les empreintes"))}</div>
+      <div role="status">${esc(note||"")}</div>${cards}
+      ${data?.count?`<p>${uiText("Only TPDB scene links and IDs will change. Files, local order, titles, performers and other sources stay intact.", "Seuls les liens et identifiants de scène TPDB changent. Les fichiers, l’ordre local, les titres, les interprètes et les autres sources restent intacts.")}</p>${button("apply",uiText("Fix TPDB links (", "Corriger les liens TPDB (")+data.count+")")}`:""}</div>`;
+  }
+  async function checkProof({proof:id,mode}) {
+    const state=proofChecks.get(id)||{};
+    if(state.busy)return;
+    const write=mode==="apply";
+    if(write && (!state.data?.count || !window.confirm(`${uiText("Fix TPDB links for", "Corriger les liens TPDB de")} ${state.data.count} ${uiText("scene(s) in “", "scène(s) dans «")} ${state.data.film} ${uiText("”? Local order will be kept. You can undo this in History.", "» ? L’ordre local sera conservé. Annulation dans Historique.")}`)))return;
+    state.busy=true;state.note="";proofChecks.set(id,state);render();
+    try {
+      const result=await serverOp("checkAssociations",{command:JSON.stringify({group:id,action:mode,token:state.data?.token})});
+      if(!result?.rows)throw Error(uiText("Preview unavailable.", "Aperçu indisponible."));
+      state.data=result;
+      if(write){
+        matches.delete(id);S.look.delete("g:"+id);catalogChecks.clear();
+        state.note=uiText("TPDB links corrected and verified. Undo is available in History.", "Liens TPDB corrigés et vérifiés. Annulation disponible dans Historique.");
+        await reloadGroups();S.log=await readLog();
+      }
+    } catch(e){state.note=(write?uiText("Check History before resuming. ", "Vérifier l’historique avant de reprendre. "):"")+e.message;state.data=null;}
+    finally {state.busy=false;render();}
+  }
+
+  const matches = new Map();
+  function matchPanel(g) {
+    const links=(g.urls||[]).map(movieKeyOf).filter(x=>x?.src==="tpdb");
+    if (!links.length && !(g.scenes?.length===1 && ((g.scenes[0].urls||[]).some(tpdbSceneOf) ||
+        (g.scenes[0].stash_ids||[]).some(x=>/theporndb/i.test(x.endpoint))))) return "";
+    const id=String(g.id), state=matches.get(id)||{}, data=state.data;
+    const link=sid=>`<a href="/scenes/${esc(sid)}" target="_blank" rel="noopener">#${esc(sid)}</a>`;
+    const time=sec=>sec?fmtTime(Math.round(sec)):uiText("unknown duration", "durée inconnue");
+    let body="";
+    if(data?.rows.length) {
+      const principal=data.rows.filter(r=>!r.bonus), extras=data.rows.length-principal.length;
+      body=`<p><b>${principal.filter(r=>r.linked).length}/${principal.length} ${uiText("main scenes confirmed", "scènes principales confirmées")}</b>${extras?" · "+extras+uiText(" possible extras", " bonus probable(s)"):""} · ${esc(data.film)} · TPDB ${time(data.duration)}</p>`;
+      if(data.rows.some(r=>r.bonus || r.conflict)) body+=`<p class="mv-note">${uiText("Bonus or conflict detected. Check catalog order and durations before linking.", "Bonus ou conflit détecté. Vérifie l’ordre du catalogue et les durées avant toute association.")}</p>`;
+      for(const f of [...data.full,...data.unplaced]) {
+        body+=`<div class="mv-note">${link(f.id)} · ${time(f.seconds)} · ${data.full.includes(f)?uiText("Possible full movie", "Film complet possible"):f.seconds>=FULL_SEC?uiText("Long file to check", "Fichier long à vérifier"):uiText("Check position", "Position à vérifier")} ${uiText("· not counted", "· hors décompte")}</div>`;
+      }
+      body+=data.rows.map(r=>{
+        const hits=r.hits.map(h=>{
+          const reason=h.durationOnly?uiText("Duration only · check", "Durée seule · à vérifier"):h.conflict?uiText("Conflicting evidence", "Indices contradictoires"):h.exact?uiText("TPDB ID", "Identifiant TPDB"):uiText("Similar title and duration", "Titre et durée proches");
+          const button=r.canLink && h.exact?`<button class="mv-btn mv-sm" data-match="${esc(id)}" data-slot="${r.number}" data-sid="${esc(h.id)}" ${state.busy?"disabled":""}>${uiText("Link…", "Associer…")}</button>`:"";
+          return `<div class="mv-line">${link(h.id)} ${esc(h.title)} · ${time(h.seconds)} · ${reason}${h.linked?uiText(" · In group", " · Dans le groupe")+(h.slot?" nº "+h.slot:""):""} ${button}</div>`;
+        }).join("");
+        const status=r.conflict?uiText("Conflict to review", "Conflit à vérifier"):r.linked?uiText("Linked", "Associée"):r.occupied.length?uiText("Number taken", "Numéro occupé"):r.canLink?uiText("Found in Stash", "Trouvée dans Stash"):hits?uiText("Compare", "À comparer"):uiText("No match detected", "Aucune correspondance détectée");
+        return `<div class="mv-matchrow"><div class="mv-line"><b>${r.number}. ${esc((r.bonus?uiText("Possible extra · ", "Bonus probable · "):"")+(r.title||uiText("Untitled", "Sans titre")))}</b> · ${time(r.seconds)} <span class="mv-grow"></span><strong>${status}</strong></div>${hits}
+          ${r.occupied.length&&!r.linked?uiText("Already at this position · ", "Déjà à cette position · ")+r.occupied.map(link).join(", "):""}</div>`;
+      }).join("");
+    } else if(data && !data.message) body=`<p>${uiText("TPDB provides no scene list for this edition.", "TPDB ne fournit pas de liste de scènes pour cette édition.")}</p>`;
+    return `<section class="mv-match"><div class="mv-line"><b>${uiText("Movie scenes", "Scènes du film")}</b><span class="mv-grow"></span>
+      <button class="mv-btn mv-sm" data-match="${esc(id)}" ${state.busy?"disabled":""}>${state.busy?uiText("Checking…", "Vérification…"):data?uiText("Refresh", "Actualiser"):uiText("Search Stash", "Rechercher dans Stash")}</button></div>
+      <div role="status">${esc([state.note,data?.message].filter(Boolean).join(" "))}</div>${links.length===1?proofPanel(id):""}${body}</section>`;
+  }
+  async function checkMatches({match:id,slot,sid}) {
+    let state=matches.get(id)||{};
+    if(state.busy)return;
+    const cmd={group:id,action:"preview"};
+    const run=command=>serverOp("reconcile",{command:JSON.stringify(command)});
+    if(slot){
+      const row=state.data?.rows.find(r=>r.number===Number(slot));
+      if(!row?.canLink || !window.confirm(`${uiText("Link Stash scene #", "Associer la scène Stash #")}${sid} ${uiText("to “","à « ")}${state.data.film} ${uiText("” (group #", "» (groupe #")}${id}), position ${slot} ${uiText("? Other groups will be kept.", "? Les autres groupes seront conservés.")}`))return;
+    }
+    state={busy:true,data:state.data,note:""};matches.set(id,state);render();
+    try {
+      if(slot){
+        const saved=await run({...cmd,action:"link",token:state.data.token,number:Number(slot),scene:sid});
+        if(saved?.linked!==sid)throw Error(uiText("Link not confirmed.", "Association non confirmée."));
+        state.note=uiText("Scene linked. Undo is available in History.", "Scène associée. Annulation disponible dans Historique.");
+        state.data=null;
+        await reloadGroups();
+        S.log=await readLog();
+      }
+      state.data=await run(cmd);
+      if(!state.data?.rows)throw Error(uiText("Catalog unavailable.", "Catalogue indisponible."));
+    } catch(e){state.note+=" "+e.message;state.data=null;}
+    finally {state.busy=false;render();}
+  }
+
+  const catalogChecks = new Map();
+  function catalogPanel(g) {
+    if(g.scenes?.length!==1) return "";
+    const sid=String(g.scenes[0].id), info=catalogChecks.get(sid);
+    const explanation={busy:uiText("Reading TPDB…", "Lecture de TPDB…"),none:uiText("TPDB links this scene to no movie. Likely a standalone scene.", "TPDB ne relie cette scène à aucun film. Scène isolée probable."),
+      unknown:uiText("Movie link unknown. TPDB has insufficient data.", "Lien film inconnu. TPDB ne fournit pas assez d’informations."),error:uiText("TPDB unavailable. Check again later.", "TPDB indisponible. Vérification à reprendre.")};
+    const films=(info?.films||[]).map(f=>esc(f.name)+" · "+(f.count?f.count+uiText(" scene(s) in catalog", " scène(s) au catalogue"):uiText("unknown scene count", "nombre de scènes inconnu"))+
+      (f.number?uiText(" · local scene # ", " · scène locale nº ")+f.number:uiText(" · confirm position", " · position à confirmer"))).join("<br>");
+    return `<div class="mv-note" role="status">${uiText("1 local scene ·", "1 scène locale ·")} `+
+      auditButton("catalog",sid,uiText("Check related movies on TPDB", "Vérifier les films associés sur TPDB"))+
+      (info?"<br>"+(films||explanation[info.state]||explanation.unknown):"")+"</div>";
   }
   function auditDetails(row) {
     const g = row.g, c = groupCand(g), order = new Map(row.slots);
@@ -3638,57 +4523,59 @@
     const links = (g.urls || []).filter(u => /^https?:\/\//i.test(u)).map(u =>
       '<a class="mv-link" rel="noopener noreferrer" target="_blank" href="' + esc(u) + '">' + esc(u) + '</a>');
     return '<div class="mv-cbody" style="overflow-wrap:anywhere">' +
-      (links.length ? links.join("<br>") : "Aucun lien de catalogue") +
-      '<div class="mv-line">' + auditButton("edit",g.id,"Corriger la fiche") + auditButton("lookup",g.id,"Métadonnées et ordre") + '</div>' +
-      (others.length ? '<p>Conserver #' + esc(g.id) + ' et ses métadonnées. Seuls les doublons sans donnée supplémentaire peuvent être retirés.</p><div class="mv-line">' +
-        others.map(x => auditButton("merge",x,"Comparer et fusionner #" + x + " → #" + g.id, 'data-keep="' + esc(g.id) + '"')).join("") + '</div>' : "") +
+      (links.length ? links.join("<br>") : uiText("No catalog link", "Aucun lien de catalogue")) + matchPanel(g) + catalogPanel(g) +
+      '<div class="mv-line">' + auditButton("edit",g.id,uiText("Edit details", "Corriger la fiche")) + auditButton("lookup",g.id,uiText("Metadata and order", "Métadonnées et ordre")) +
+      (row.issues.length?auditButton(row.verified?"reopen":"verify",g.id,row.verified?uiText("Reopen identification", "Réouvrir l’identification"):uiText("Confirm identification", "Valider cette identification")):"") + '</div>' +
+      (row.issues.length?`<div class="mv-muted">${uiText("Confirmation is saved in this browser only. Changed evidence triggers another review.", "Validation dans ce navigateur uniquement. Un changement des indices réactive la vérification.")}</div>`:"") +
+      (others.length ? `<p>${uiText("Keep #", "Conserver #")}` + esc(g.id) + ` ${uiText("and its metadata. Only duplicates without extra information can be removed.", "et ses métadonnées. Seuls les doublons sans donnée supplémentaire peuvent être retirés.")}</p><div class="mv-line">` +
+        others.map(x => auditButton("merge",x,uiText("Compare and merge #", "Comparer et fusionner #") + x + " → #" + g.id, 'data-keep="' + esc(g.id) + '"')).join("") + '</div>' : "") +
       (c.scenes.length && c.scenes.length <= 100 ? reviewPanel(c, {}, c.scenes, order) : "") +
       '<div style="max-height:270px;overflow:auto">' + c.scenes.map(x =>
         '<div class="mv-line"><a class="mv-link" href="/scenes/' + esc(x.id) + '" target="_blank" rel="noopener">#' + esc(x.id) + '</a> · ' +
         esc(x.scene.files?.[0]?.basename || x.scene.title) + '</div>').join("") + '</div></div>';
   }
   function renderAudit() {
-    const rows = auditRows(S.groups || []), a = auditUI;
+    const rows = reviewedRows(), a = auditUI;
     const families = rows.filter(r => r.twins[0] === String(r.g.id));
     const surplus = families.reduce((n,r) => n + r.twins.length - 1, 0);
-    const filters = [["all","Tous",()=>true],["dups","Doublons",r=>r.twins.length],["wrong","Identifications à revoir",r=>r.issues.length],
-      ["gaps","Données manquantes",r=>r.missing.length],["conflict","Conflits",r=>r.conflicts.size]];
+    const filters = [["active",uiText("To do", "À traiter"),r=>r.active],["dups",uiText("Duplicates", "Doublons"),r=>r.twins.length],["wrong","Identification",r=>r.pending.length],
+      ["conflict",uiText("Conflicts", "Conflits"),r=>r.conflicts.size],["gaps",uiText("Missing data", "Données manquantes"),r=>r.missing.length],["verified",uiText("Verified", "Validées"),r=>r.verified],["all",uiText("All", "Tous"),()=>true]];
     const tabs = filters.map(([k,label,fn]) => auditButton("filter", k, label + " · " + rows.filter(fn).length,
       'aria-pressed="' + (a.filter === k) + '" ' + (a.filter === k ? 'style="background:#17665c;color:white"' : ""))).join("");
-    const head = '<div class="mv-card"><div class="mv-ch"><b>Audit &amp; Repair</b><span class="mv-grow"></span>' +
-      auditButton("reload","","Actualiser") + auditButton("history","","Historique des corrections") +
-      '</div><div class="mv-cbody"><b>' + families.length + ' séries de doublons · ' + surplus + ' groupes potentiellement superflus</b>' +
-      '<p>Indices locaux à vérifier. Les filtres se recoupent. Une différence de titre, de studio ou d’année peut correspondre à une réédition.</p>' +
-      '<div class="mv-line">' + tabs + '</div><input class="mv-input" data-a="audit-query" placeholder="Titre, studio ou numéro de groupe" aria-label="Rechercher un groupe" value="' + esc(a.query) + '">' +
+    const head = `<div class="mv-card"><div class="mv-ch"><b>${uiText("Group audit", "Audit des groupes")}</b><span class="mv-grow"></span>` +
+      auditButton("reload","",uiText("Refresh", "Actualiser")) + auditButton("history","",uiText("Correction history", "Historique des corrections")) +
+      '</div><div class="mv-cbody"><b>' + families.length + uiText(" duplicate sets · ", " séries de doublons · ") + surplus + ` ${uiText("potentially redundant groups", "groupes potentiellement superflus")}</b>` +
+      `<p class="mv-muted">${uiText("Corrected records leave “To do” when no warnings remain. Missing fields are tracked separately.", "Les fiches corrigées quittent « À traiter » quand il ne reste aucune alerte. Les champs absents sont suivis séparément.")}</p>` +
+      '<div class="mv-line">' + tabs + `</div><input class="mv-input" data-a="audit-query" placeholder="${uiText("Title, studio or group number", "Titre, studio ou numéro de groupe")}" aria-label="${uiText("Find a group", "Rechercher un groupe")}" value="` + esc(a.query) + '">' +
       (a.error ? '<div class="mv-err">' + esc(a.error) + '</div>' : "") + '</div></div>';
-    if (a.events) return head + '<div class="mv-card"><div class="mv-cbody">' + auditButton("close","","Retour à l’audit") +
+    if (a.events) return head + '<div class="mv-card"><div class="mv-cbody">' + auditButton("close","",uiText("Back to audit", "Retour à l’audit")) +
       (a.events.length ? a.events.map(e => '<div class="mv-line">' + esc(new Date(+e.key/1000).toLocaleString()) +
         ' · #' + esc(e.id) + ' ' + esc(e.name) + (e.keep ? ' → #' + esc(e.keep) : ' · Correction') +
-        (["done","restoring"].includes(e.state) ? auditButton("undo",e.key,e.state === "done" ? "Annuler" : "Reprendre la restauration") :
-          e.state === "undone" ? ' · Annulé' + (e.restored ? ' · #' + esc(e.restored) : '') : ' · État à contrôler') + '</div>').join("") :
-        '<p>Aucune correction dans cet onglet.</p>') + '</div></div>';
+        (["done","restoring"].includes(e.state) ? auditButton("undo",e.key,e.state === "done" ? uiText("Cancel", "Annuler") : uiText("Resume restore", "Reprendre la restauration")) :
+          e.state === "undone" ? uiText(" · Undone", " · Annulé") + (e.restored ? ' · #' + esc(e.restored) : '') : uiText(" · Check status", " · État à contrôler")) + '</div>').join("") :
+        `<p>${uiText("No corrections in this tab.", "Aucune correction dans cet onglet.")}</p>`) + '</div></div>';
     const list = rows.filter(filters.find(x => x[0] === a.filter)[2]);
     return head + (list.map(r => {
       const g = r.g, id = String(g.id), open = a.selected === id;
-      const notes = [r.twins.length ? "Doublons · #" + r.twins.join(", #") : "", ...r.conflicts, ...r.issues].filter(Boolean);
+      const notes = [r.twins.length ? uiText("Duplicates · #", "Doublons · #") + r.twins.join(", #") : "", ...r.conflicts, ...r.pending].filter(Boolean);
       return '<div class="mv-card" data-audit-row="' + esc([id,g.name,g.studio?.name].join(" ").toLowerCase()) + '"><div class="mv-ch">' +
-        '<b>#' + esc(id) + ' · ' + esc(g.name) + '</b><span class="mv-grow"></span>' + auditButton("open",id,open ? "Fermer" : "Examiner") +
-        '</div><div class="mv-cbody">' + esc([g.studio?.name,g.date,r.slots.length + " scène(s)"].filter(Boolean).join(" · ")) +
+        '<b>#' + esc(id) + ' · ' + esc(g.name) + (r.verified?uiText(" · Identification confirmed", " · Identification validée"):"") + '</b><span class="mv-grow"></span>' + auditButton("open",id,open ? uiText("Close", "Fermer") : uiText("Review", "Examiner")) +
+        '</div><div class="mv-cbody">' + esc([g.studio?.name,g.date,r.slots.length + uiText(" scene(s)", " scène(s)")].filter(Boolean).join(" · ")) +
         (notes.length ? '<div class="mv-note mv-warnt">' + notes.map(esc).join(" · ") + '</div>' : "") +
-        (r.titles.size ? '<div>Fichiers · ' + esc([...r.titles].slice(0,3).join(", ")) + '</div>' : "") +
-        (r.missing.length ? '<div class="mv-muted">Manque · ' + esc(r.missing.join(", ")) + '</div>' : "") +
+        (r.titles.size ? `<div>${uiText("Files ·", "Fichiers ·")} ` + esc([...r.titles].slice(0,3).join(", ")) + '</div>' : "") +
+        (r.missing.length ? `<div class="mv-muted">${uiText("Missing ·", "Manque ·")} ` + esc(r.missing.join(", ")) + '</div>' : "") +
         '</div>' + (open ? auditDetails(r) : "") + '</div>';
-    }).join("") || '<div class="mv-note">Aucun groupe pour ce filtre.</div>');
+    }).join("") || `<div class="mv-note">${uiText("No groups match this filter.", "Aucun groupe pour ce filtre.")}</div>`);
   }
 
   function auditEdit(g) {
     return new Promise(resolve => {
       const dlg = document.createElement("dialog");
       dlg.style.cssText = "background:#172331;color:#edf4fa;border:1px solid #618295;border-radius:12px;padding:24px;width:min(560px,92vw)";
-      const fields = [["name","Titre",g.name],["date","Date (AAAA-MM-JJ)",g.date],["studio_id","Identifiant du studio existant",g.studio?.id],["urls","Liens (un par ligne)",(g.urls || []).join("\n")]];
-      dlg.innerHTML = '<form method="dialog"><h4>Corriger le groupe #' + esc(g.id) + '</h4>' + fields.map(([k,l,v]) =>
+      const fields = [["name",uiText("Title", "Titre"),g.name],["date",uiText("Date (YYYY-MM-DD)", "Date (AAAA-MM-JJ)"),g.date],["studio_id",uiText("Existing studio ID", "Identifiant du studio existant"),g.studio?.id],["urls",uiText("Links (one per line)", "Liens (un par ligne)"),(g.urls || []).join("\n")]];
+      dlg.innerHTML = `<form method="dialog"><h4>${uiText("Edit group #", "Corriger le groupe #")}` + esc(g.id) + '</h4>' + fields.map(([k,l,v]) =>
         '<label style="display:block;margin:10px 0">' + l + '<textarea style="display:block;width:100%;padding:6px" name="' + k + '" rows="' + (k === "urls" ? 4 : 1) + '">' + esc(v || "") + '</textarea></label>').join("") +
-        '<button class="btn btn-secondary" value="cancel">Fermer</button> <button class="btn btn-primary" value="ok">Voir les changements</button></form>';
+        `<button class="btn btn-secondary" value="cancel">${uiText("Close", "Fermer")}</button> <button class="btn btn-primary" value="ok">${uiText("Preview changes", "Voir les changements")}</button></form>`;
       dlg.onclose = () => {
         const patch = {};
         for (const [key,,value] of fields) {
@@ -3715,60 +4602,93 @@
     const a = auditUI, act = d.act.slice(6), id = d.id;
     if (a.busy) return;
     a.error = "";
-    if (act === "filter" || act === "close") { a.filter = id || "all"; a.events = null; a.selected = ""; render(); return; }
+    if (act === "filter" || act === "close") { a.filter = id || "active"; a.events = null; a.selected = ""; render(); return; }
+    if (act==="catalog") {
+      if(catalogChecks.get(id)?.state==="busy")return;
+      catalogChecks.set(id,{state:"busy"}); render();
+      try { catalogChecks.set(id,await serverOp("sceneCatalog",{scene:id}) || {state:"error"}); }
+      catch (_) { catalogChecks.set(id,{state:"error"}); }
+      render(); return;
+    }
+    if (act==="verify" || act==="reopen") {
+      const row=reviewedRows().find(r=>String(r.g.id)===id);
+      if(!row?.issues.length)return;
+      try {
+        if(act==="verify")localStorage.setItem(row.key,auditEvidence(row));
+        else localStorage.removeItem(row.key);
+        const fresh=reviewedRows().find(r=>r.key===row.key);
+        S.msg=(fresh.verified?uiText("Identification confirmed. ", "Identification validée. "):uiText("Identification reopened. ", "Identification réouverte. "))+auditFeedback(fresh);
+        a.selected="";
+      } catch (_) { a.error=uiText("Local storage unavailable. Confirmation not saved.", "Stockage local indisponible. Validation non enregistrée."); }
+      render();return;
+    }
     if (act === "open") { a.selected = a.selected === id ? "" : id; render(); return; }
     if (act === "lookup") { setTab("movies"); S.gfilter="all"; S.gopen=id; render(); openFocus(id); return; }
-    if (S.busy || runActive()) { a.error="Attends la fin du traitement en cours."; render(); return; }
+    if (S.busy || runActive()) { a.error=uiText("Wait for the current operation to finish.", "Attends la fin du traitement en cours."); render(); return; }
     a.busy = true;
     try {
       if (act === "history") { a.events = (await auditOp({action:"history"})).events; return; }
       if (act === "undo") {
-        if (!window.confirm("Annuler cette correction ? Une fusion annulée recrée le groupe avec un nouvel identifiant.")) return;
+        if (!window.confirm(uiText("Undo this correction? Undoing a merge recreates the group with a new ID.", "Annuler cette correction ? Une fusion annulée recrée le groupe avec un nouvel identifiant."))) return;
         const r = await auditOp({action:"undo",key:id});
-        S.msg = r.restored ? "Groupe restauré · #" + r.restored : "Correction annulée.";
+        S.msg = r.restored ? uiText("Group restored · #", "Groupe restauré · #") + r.restored : uiText("Correction undone.", "Correction annulée.");
       } else if (act === "edit" || act === "merge") {
         const cmd = {action:act,id,keep:d.keep};
         if (act === "edit") {
           cmd.patch = await auditEdit(groupById(id));
           if (!cmd.patch) return;
+          if (!Object.keys(cmd.patch).length) {a.error=uiText("No changes. To accept a reissue, use “Confirm identification”.", "Aucun changement. Pour accepter une réédition, utilise « Valider cette identification ».");return;}
         }
         const preview = await auditOp(cmd);
-        const text = act === "merge" ? "Conserver #" + d.keep + " et supprimer la fiche redondante #" + id +
-          ". Les " + preview.count + " scènes restent sur le groupe conservé. Annuler recréera un autre identifiant." :
+        const text = act === "merge" ? uiText("Keep #", "Conserver #") + d.keep + uiText(" and delete the duplicate record #", " et supprimer la fiche redondante #") + id +
+          ". Les " + preview.count + uiText(" scenes stay with the retained group. Undo creates a new ID.", " scènes restent sur le groupe conservé. Annuler recréera un autre identifiant.") :
           Object.entries(preview.patch).map(([k,v])=> k + " · " + JSON.stringify(preview.before[k]) + " → " + JSON.stringify(v)).join("\n");
-        if (!window.confirm(preview.name + " (#" + id + ")\n\n" + text + "\n\nConfirmer cette opération ?")) return;
+        if (!window.confirm(preview.name + " (#" + id + ")\n\n" + text + uiText("\n\nConfirm this action?", "\n\nConfirmer cette opération ?"))) return;
         const saved = await auditOp({...cmd,token:preview.token});
-        if (!saved?.ok) throw Error("Réponse à vérifier dans Stash.");
-        S.msg="Modification enregistrée dans l’historique Audit & Repair.";
+        if (!saved?.ok) throw Error(uiText("Check the result in Stash.", "Réponse à vérifier dans Stash."));
+        S.msg=uiText("Correction saved.", "Correction enregistrée.");
       } else if (act !== "reload") return;
       a.selected = ""; a.events = null; reviews.clear();
       await reloadGroups();
+      if(act==="edit"){
+        const row=reviewedRows().find(r=>String(r.g.id)===id);
+        if(row)S.msg+=" "+auditFeedback(row);
+      }
     } catch (e) { a.error = e.message || String(e); }
     finally { a.busy = false; render(); }
   }
 
   function renderHistory() {
     const L = S.log.slice().reverse();
-    if (!L.length) return emptyHtml("Nothing yet.", "Every change shows up here and can be undone.");
-    return `<div class="mv-intro">Undo puts things back as they were. Added covers stay.</div>
+    if (!L.length) return emptyHtml(uiText("Nothing yet.", "Aucun changement."), uiText("Every change shows up here and can be undone.", "Les modifications apparaissent ici et peuvent être annulées."));
+    return `<div class="mv-intro">${uiText("Undo puts things back as they were. Added covers stay.", "Annuler restaure les valeurs précédentes. Les jaquettes ajoutées restent.")}</div>
       ${L.map((b) => `<div class="mv-card mv-hrow${b.undone ? " mv-done" : ""}"><div class="mv-cmain"><b>${esc(b.label || b.kind)}</b>
-        <div class="mv-csub">${fmtAgo(b.at, Date.now())} · ${esc(batchWords(b))}${b.undone ? " · undone" : ""}</div></div>
-        ${b.undone ? "" : `<button class="mv-btn${S.armed === b.id ? " mv-danger" : ""}" data-undo="${esc(b.id)}">${ic("undo")} ${S.armed === b.id ? "Click again to undo" : "Undo"}</button>`}</div>`).join("")}`;
+        <div class="mv-csub">${fmtAgo(b.at, Date.now())} · ${esc(batchWords(b))}${b.undone ? uiText(" · undone", " · annulé") : ""}</div></div>
+        ${b.undone ? "" : `<button class="mv-btn${S.armed === b.id ? " mv-danger" : ""}" data-undo="${esc(b.id)}">${ic("undo")} ${S.armed === b.id ? uiText("Click again to undo", "Clique à nouveau pour annuler") : uiText("Undo", "Annuler")}</button>`}</div>`).join("")}`;
   }
 
   // ── Events ─────────────────────────────────────────────────────────────────
 
   let armTimer = 0;
   function onClick(ev) {
+    const proofButton=ev.target.closest?.("[data-proof]");
+    if(proofButton){ev.preventDefault();checkProof(proofButton.dataset);return;}
+    const matchButton=ev.target.closest?.("[data-match]");
+    if(matchButton){ev.preventDefault();checkMatches(matchButton.dataset);return;}
+    const edition=ev.target.closest?.("[data-edition]");
+    if(edition){ev.preventDefault();changeEdition(edition);return;}
+    const fi=ev.target.closest?.("[data-fi]");
+    if(fi){ev.preventDefault();filmAction(fi.dataset);return}
+    if(ev.target.closest?.(".mv-films")&&!ev.target.closest?.("[data-go],button[data-tab]"))return;
     // audit 2026-11-10 (D7): a sheet that was clicked in (a tick, a switch) is not closed by a stray click outside
     if (S.sheet && ev.target.closest && ev.target.closest(".mv-sheet") && !ev.target.closest('[data-act="closesheet"]')) S.sheet.touched = true;
     const t = ev.target.closest && ev.target.closest("[data-tab],[data-filter],[data-tick],[data-open],[data-relook],[data-tog],[data-act],[data-go],[data-gf],[data-gopen],[data-gsel],[data-glook],[data-fill],[data-addurl],[data-saveorder],[data-undo],[data-usepick],[data-nopick],[data-notit],[data-makeone],[data-cbf],[data-cbsave],[data-cbskip],[data-cbopen],[data-sheetoff],[data-fopen]");
     if (!t || !pageEl.contains(t)) return;
-    if (ev.target.closest("input")) return;
+    if (ev.target.closest("input,select,textarea") || t.classList.contains("mv")) return;
     if (ev.target.closest("[data-sxs-host]")) return;   // 1.9.4: the Settings cards handle their own clicks (the root's data-tab would match)
     const d = t.dataset;
     if (d.cbopen) handOver(d.cbopen);
-    if (d.tab) { leaveFocus(); setTab(d.tab); S.armed = false; S.msg = ""; render(); return; }
+    if (d.tab) { leaveFocus(); setTab(d.tab); if(d.tab!=="full"&&!S.groups)loadAll(); S.armed = false; S.msg = ""; render(); return; }
     if (d.filter) { S.filter = d.filter; S.shown = 40; render(); return; }
     if (d.tick) {
       const c = candOf(d.tick);
@@ -3786,18 +4706,22 @@
       if (c && r) castAction(c, reviews.get(reviewKey(c, r)), d.scene, d.act === "cast-undo");
       return;
     }
+    if (d.act === "scene-meta") {
+      const g=d.key.startsWith("g:") && groupById(d.key.slice(2));
+      const c=g?groupCand(g):candOf(d.key), r=g?{}:S.look.get(d.key);
+      if(c && r) enrichScene(c,reviews.get(reviewKey(c,r)),d.scene);
+      return;
+    }
+    if (d.act==="setup-done") {
+      setupClosed=true;
+      try { localStorage.setItem(setupFlag,"1"); } catch {}
+      render();return;
+    }
     if (d.act === "edition-review") {
       const g = d.key.startsWith("g:") && groupById(d.key.slice(2));
       const c = g ? groupCand(g) : candOf(d.key), r = g ? {} : S.look.get(d.key);
       if (!c || !r) return;
-      const key = reviewKey(c, r);
-      if (reviews.get(key)?.busy) return;
-      reviews.set(key, { busy: true });
-      render();
-      serverOp("editionReview", { ids: JSON.stringify(c.scenes.map(x => String(x.id))), url: editionLink(c, r) })
-        .then(v => reviews.set(key, v && v.rows ? v : { error: "Réponse indisponible." }))
-        .catch(e => reviews.set(key, { error: e.message || "Échec de la vérification." }))
-        .finally(render);
+      runReview(c,r);
       return;
     }
     if (d.relook) {
@@ -3809,7 +4733,7 @@
     if (d.open) {
       const c = candOf(d.open);
       if (!c) return;
-      if (S.open.has(c.key)) { S.open.delete(c.key); render(); } else { S.open.add(c.key); openCand(c); render(); }
+      if (S.open.has(c.key)) { S.open.delete(c.key); render(); } else { S.open.add(c.key); openCand(c).then(()=>{const r=S.look.get(c.key);if(r?.state==="ok" && S.open.has(c.key))runReview(c,r,true);}); render(); }
       return;
     }
     if (d.tog) { toggle(d.tog); return; }
@@ -3822,12 +4746,17 @@
     if (d.usepick) {
       // a link inside the card (the movie's page on the site) stays a link
       if (ev.target.closest("a[href]") && t.contains(ev.target.closest("a[href]"))) return;
-      const [key, i] = d.usepick.split("|");
+      const pos=d.usepick.lastIndexOf("|"), key=d.usepick.slice(0,pos), i=d.usepick.slice(pos+1);
       const x = ((S.look.get(key) || {}).choices || [])[Number(i)];
       if (!x) return;
       const before = S.pick.get(key) || null;
       repick(key, { src: x.src, url: x.url, title: x.title, score: x.score, auto: false })
-        .then(() => findStatus(`Picked “${x.title}”.`, "done", () => repick(key, before)));
+        .then(() => {
+          const r=S.look.get(key);
+          if(r?.state!=="ok" || r.pick?.url!==x.url) return;
+          if(d.create && r.movie?.sceneSource) openSheet("make",[key]);
+          else findStatus(`${uiText("Selected edition · “", "Édition retenue · “")}${x.title}”.`, "done", () => repick(key,before));
+        });
       return;
     }
     if (d.nopick) { repick(d.nopick, { none: true }); return; }
@@ -3847,12 +4776,12 @@
       if (!g) return;
       const rows = [...pageEl.querySelectorAll(`[data-gnum^="${CSS.escape(g.id)}|"]`)].map((el) => ({ id: el.dataset.gnum.split("|")[1], n: parseInt(el.value, 10) }))
         .filter((r) => r.n > 0);
-      S.busy = "Saving the order…"; render();
+      S.busy = uiText("Saving the order…", "Enregistrement de l’ordre…"); render();
       // 1.8.0 (audit 2026-11-10): "History can undo it." carries the Undo
       let saved = "";
       saveOrder(g, rows).then((id) => { saved = id; refetchSoon(); return reloadGroups(); })
-        .then(() => { S.busy = ""; noteMsg("Order saved. History can undo it.", false, { label: "Undo", fn: () => undo(saved) }); })
-        .catch((e) => { S.busy = ""; noteMsg(`Not saved: ${e.message}`, true, saved ? { label: "Undo", fn: () => undo(saved) } : null); });
+        .then(() => { S.busy = ""; noteMsg(uiText("Order saved. History can undo it.", "Ordre enregistré. Annulation possible dans Historique."), false, { label: uiText("Undo", "Annuler"), fn: () => undo(saved) }); })
+        .catch((e) => { S.busy = ""; noteMsg(`${uiText("Not saved:", "Non enregistré :")} ${e.message}`, true, saved ? { label: uiText("Undo", "Annuler"), fn: () => undo(saved) } : null); });
       return;
     }
     if (d.undo) {
@@ -3915,7 +4844,7 @@
       const sel = list.filter((g) => S.gsel.has(g.id));
       openSheet("fill", (sel.length ? sel : list.filter((g) => gaps(g).length && canLook(g))).map((g) => `g:${g.id}`));
     }
-    else if (a === "veilclose" && S.sheet && S.sheet.touched) { if (!S.sheet.nudged) { S.sheet.nudged = true; showToast("Your picks are kept. Close with × or Cancel.", "info"); } }
+    else if (a === "veilclose" && S.sheet && S.sheet.touched) { if (!S.sheet.nudged) { S.sheet.nudged = true; showToast(uiText("Your picks are kept. Close with × or Cancel.", "Sélection conservée. Ferme avec × ou Annuler."), "info"); } }
     else if (a === "closesheet" || a === "veilclose") { closeSheet(); }
     else if (a === "runbg") startSheet("bg");
     else if (a === "runhere") startSheet("here");
@@ -3945,7 +4874,7 @@
       S.defaults[name] = !S.defaults[name];
       const v = S.defaults[name];
       updateConfig((mine) => ({ ...mine, sceneDefaults: JSON.stringify({ ...storedJson(mine, "sceneDefaults", {}, isMap), [name]: v }) }))
-        .catch((e) => { S.msg = `Not saved: ${e.message}`; render(); });
+        .catch((e) => { S.msg = `${uiText("Not saved:", "Non enregistré :")} ${e.message}`; render(); });
       render(); return;
     }
     // 1.9.4: the Groups name and C key switches (scope "set") and the key box's saveKey are the Settings tab's
@@ -3960,27 +4889,38 @@
   }
   async function addUrl(g) {
     const url = S.paste.trim();
-    if (!movieKeyOf(url)) { S.msg = "That link is not a movie page Movies Toolkit can read."; render(); return; }
+    if (!movieKeyOf(url)) { S.msg = uiText("That link is not a movie page Movies Toolkit can read.", "Ce lien ne correspond pas à une page de film compatible."); render(); return; }
     if ((g.urls || []).includes(url)) return;
     const batchId = `b${Date.now()}`;
     try {
       // the links read just before the write: the page's copy can be older
       // than a link added since in Stash or another tab (rule 5)
       const d = await gql(`query ($id: ID!) { findGroup(id: $id) { id urls } }`, { id: g.id });
-      if (!d || !d.findGroup) throw new Error("the movie is gone from Stash");
+      if (!d || !d.findGroup) throw new Error(uiText("the movie is gone from Stash", "film absent de Stash"));
       const urls = d.findGroup.urls || [];
       g.urls = urls;
       if (urls.includes(url)) { S.paste = ""; render(); return; }
-      await updateLog((L) => L.concat({ id: batchId, at: Date.now(), kind: "link", label: `Added a link to ${g.name}`,
+      await updateLog((L) => L.concat({ id: batchId, at: Date.now(), kind: "link", label: `${uiText("Added a link to", "Lien ajouté à")} ${g.name}`,
         groups: [{ id: g.id, made: false, before: { urls }, after: { urls: urls.concat(url) } }], scenes: [] }));
       await gql(M.groupUpdate, { i: { id: g.id, urls: urls.concat(url) } });
       g.urls = urls.concat(url);
       refetchSoon();
       S.paste = "";
       await lookGroup(g);
-    } catch (e) { S.msg = `Not added: ${e.message}`; render(); }
+    } catch (e) { S.msg = `${uiText("Not added:", "Ajout impossible :")} ${e.message}`; render(); }
   }
   function onInput(ev) {
+    if(ev.target.matches?.("[data-movies-language]")) {
+      if(ev.target.value===uiLanguage) return;
+      uiLanguage=ev.target.value==="fr"?"fr":"en";
+      try { localStorage.setItem("movies.ui.language",uiLanguage); } catch (_) {
+        S.msg=uiText("Language changed for this page only.","Langue modifiée pour cette page uniquement.");
+      }
+      SETTINGS.forget(); SETTINGS=buildSettings();
+      renderNow(); return;
+    }
+    if(ev.target.matches?.("[data-nav-place]")){setPref("toolkitPlace",ev.target.value);filmNav();return;}
+    if(ev.target.closest?.(".mv-films")){filmInput(ev.target);return}
     const t = ev.target;
     if (t.dataset.a === "paste") { S.paste = t.value; return; }
     // 1.9.0: By folder's filter redraws only the list (the box keeps its focus)
@@ -4028,6 +4968,11 @@
     tabFromAddress();
     const q = new URLSearchParams(location.search).get("g");
     if (q) openFocus(q);
+    if(!q&&S.tab==="full"){
+      render();
+      readSetup().then(st=>{S.setup=st;render();}).catch(()=>{});
+      checkServer(); return;
+    }
     // back after a while: show what was read, and read again
     if (S.cands) { render(); if (Date.now() - S.readAt > 10 * 60000 && !runActive()) loadAll(); } else loadAll();
   }
@@ -4048,8 +4993,39 @@
     // the browser tab names the page (the runtime's pageTitle, 2026-12-15)
     RT.pageTitle(PAGE_PATH, "Movies Toolkit");
     try { api.register.route(PAGE_PATH, MoviesPage); return true; }
-    catch (e) { log(`Page not registered: ${e.message}`, "error"); return false; }
+    catch (e) { log(`${uiText("Page not registered:", "Page non enregistrée :")} ${e.message}`, "error"); return false; }
   })();
+  function filmPlace(){
+    const p=prefs();
+    return ["menu","bar","off"].includes(p.toolkitPlace)?p.toolkitPlace:p.entry==="off"?"off":"bar";
+  }
+  function filmNav(){
+    if(!hasPage)return;
+    const mode=filmPlace(),menu=mode==="menu";
+    const host=mode==="off"?null:document.querySelector(menu?".top-nav .navbar-collapse .navbar-nav":".top-nav .navbar-buttons");
+    const old=document.querySelector(".mv-film-nav");
+    if(old && old.parentElement===host && old.dataset.place===mode)return;
+    old?.remove();
+    if(!host)return;
+    const node=document.createElement("div"),a=document.createElement("a");
+    node.className="mv-film-nav"+(menu?" nav-link col-4 col-sm-3 col-md-2 col-lg-auto":"");
+    node.dataset.place=mode;
+    a.href=PAGE_PATH+"?tab=full";a.title="Movies Toolkit";a.setAttribute("aria-label","Movies Toolkit");
+    a.className="minimal btn btn-primary "+(menu?"p-4 p-xl-2 d-flex d-xl-inline-block flex-column justify-content-between align-items-center":"nav-utility");
+    a.innerHTML='<svg class="fa-icon nav-menu-icon d-block d-xl-inline mb-2 mb-xl-0" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9h18v12H3zM3 9l-1-5 18-3 1 5zM7 3l4 4m3-5 4 4"/></svg>'+(menu?"<span>Movies Toolkit</span>":'<span class="d-none d-xl-inline ml-2">Movies Toolkit</span>');
+    if(!menu)a.querySelector("svg").className.baseVal="fa-icon";
+    a.onclick=e=>{
+      if(e.button||e.ctrlKey||e.shiftKey||e.altKey||e.metaKey)return;
+      e.preventDefault();
+      const toggle=document.querySelector(".top-nav .navbar-toggler[aria-expanded=true]");
+      if(toggle)toggle.click();
+      navigate(a.getAttribute("href"));
+      if(location.pathname===PAGE_PATH&&pageEl?.isConnected){leaveFocus();setTab("full");render();}
+    };
+    node.appendChild(a);
+    const groups=menu&&host.querySelector('a[href="/groups"]')?.closest(".nav-link");
+    if(groups?.parentElement===host)groups.after(node);else host.appendChild(node);
+  }
 
   // ═══ In Stash's own pages ══════════════════════════════════════════════════
 
@@ -4097,7 +5073,7 @@
 
   // Groups -> Movies on the menu and on tabs: only text nodes that are the
   // whole word, so names and counts are never touched.
-  const LABEL_SPOTS = '.navbar a[href="/groups"], .nav-tabs .nav-link, .navbar .dropdown-item[href="/groups"], label.form-label, .detail-item-title';
+  const LABEL_SPOTS = '.top-nav a[href="/groups"], .top-nav a[href^="/groups?"], .navbar a[href="/groups"], .nav-tabs .nav-link, .navbar .dropdown-item[href="/groups"], label.form-label, .detail-item-title';
   function renameLabels() {
     // the menu, tabs ("Groups" on a scene in several, on performers and
     // studios) and form labels (a scene's Edit tab)
@@ -4111,11 +5087,12 @@
     watchLabels(keepName !== true);
     if (keepName !== false) return;
     for (const el of spots) {
+      if (el.closest(".top-nav") && !el.matches('a[href="/groups"],a[href^="/groups?"]')) continue;
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) { const v = movieLabel(n.nodeValue); if (v != null) n.nodeValue = v; }
     }
     // "Name | Groups | Stash" in the browser tab
-    const t = document.title.replace(/(^|\| )Groups( \||$)/, "$1Movies$2");
+    const t = document.title.replace(/(^|\| )Groupes( \||$)/, "$1Films$2").replace(/(^|\| )Groups( \||$)/, "$1Movies$2");
     if (t !== document.title) document.title = t;
   }
   // 1.9.3 (plan 2026-12-05, 3.4): the labels were looked for every 800 ms on every page (the
@@ -4162,11 +5139,11 @@
     for (const el of document.querySelectorAll(LABEL_SPOTS)) {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-        const v = /^\s*Movies\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Movies", "Groups") : /^\s*Movie\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Movie", "Group") : null;
+        const v = /^\s*Films\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Films","Groupes") : /^\s*Film\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Film","Groupe") : /^\s*Movies\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Movies", "Groups") : /^\s*Movie\s*$/.test(n.nodeValue) ? n.nodeValue.replace("Movie", "Group") : null;
         if (v != null) n.nodeValue = v;
       }
     }
-    const t = document.title.replace(/(^|\| )Movies( \||$)/, "$1Groups$2");
+    const t = document.title.replace(/(^|\| )Films( \||$)/, "$1Groupes$2").replace(/(^|\| )Movies( \||$)/, "$1Groups$2");
     if (t !== document.title) document.title = t;
   }
 
@@ -4175,13 +5152,15 @@
   function ensureEntry() {
     if (!hasPage || !/^\/groups\/?$/.test(location.pathname)) return;
     const bar = document.querySelector(".filtered-list-toolbar");
-    if (!bar || bar.querySelector(".mv-entry")) return;
+    if (!bar) return;
+    if(document.querySelector(".mv-film-nav")){bar.querySelector(".mv-entry")?.remove();return;}
+    if(bar.querySelector(".mv-entry"))return;
     injectStyles();
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn btn-secondary mv-entry";
     b.innerHTML = `${ic("film")}<span>Movies Toolkit</span>`;
-    b.title = "Find and fill in your movies";
+    b.title = uiText("Find and fill in your movies", "Identifier et compléter tes films");
     b.addEventListener("click", (ev) => { if (ev.ctrlKey || ev.metaKey || ev.shiftKey) window.open(PAGE_PATH, "_blank", "noopener"); else navigate(PAGE_PATH); });
     b.addEventListener("mousedown", (ev) => { if (ev.button === 1) ev.preventDefault(); });
     b.addEventListener("auxclick", (ev) => { if (ev.button === 1) { ev.preventDefault(); window.open(PAGE_PATH, "_blank", "noopener"); } });
@@ -4256,10 +5235,10 @@
       el.innerHTML = `<div class="mv-sline"><b>${all && all >= rows.length ? `${fmtN(rows.length)} of ${fmtN(all)} scenes` : plural(rows.length, "scene")}</b>
         ${total ? `<span>${fmtLong(total)}${movie && movie.duration ? ` of ${fmtLong(movie.duration)}` : ""}</span>` : ""}
         <span class="mv-grow"></span>
-        ${rows.length ? `<button class="mv-btn mv-pri" data-a="playall">${ic("play")} Play all</button>` : ""}
-        <a class="mv-btn" href="${PAGE_PATH}?g=${esc(g.id)}" data-a="manage">${ic("film")} Edit in Movies Toolkit</a></div>
+        ${rows.length ? `<button class="mv-btn mv-pri" data-a="playall">${ic("play")} ${uiText("Play all", "Tout lire")}</button>` : ""}
+        <a class="mv-btn" href="${PAGE_PATH}?g=${esc(g.id)}" data-a="manage">${ic("film")} ${uiText("Edit in Movies Toolkit", "Modifier dans Movies Toolkit")}</a></div>
         ${all ? `<div class="mv-bar">${movie.scenes.map((x, i) => `<i class="${[...order.values()].includes(i + 1) ? "on" : ""}" style="flex:${x.duration || 1}" title="Scene ${i + 1}${x.performers.length ? `: ${esc(x.performers.join(", "))}` : ""}"></i>`).join("")}</div>` : ""}
-        ${miss.length ? `<div class="mv-muted">Missing: ${miss.map((x) => `Scene ${x.n}${x.performers.length ? ` (${esc(x.performers.slice(0, 3).join(", "))})` : ""}`).join(", ")}</div>` : ""}`;
+        ${miss.length ? `<div class="mv-muted">${uiText("Missing:", "Manque :")} ${miss.map((x) => `${uiText("Scene", "Scène")} ${x.n}${x.performers.length ? ` (${esc(x.performers.slice(0, 3).join(", "))})` : ""}`).join(", ")}</div>` : ""}`;
       el.addEventListener("click", (ev) => {
         const b = ev.target.closest("[data-a]");
         if (!b) return;
@@ -4273,7 +5252,7 @@
       if (old) old.remove();
       body.insertBefore(el, body.firstChild);
       stripFor.id = m[1]; stripFor.el = el; stripFor.wait = { id: null, until: 0, ms: 0 };
-    } catch (e) { stripFailed(m[1]); log(`Group strip: ${e.message}`); }
+    } catch (e) { stripFailed(m[1]); log(`${uiText("Group strip:", "Bandeau du groupe :")} ${e.message}`); }
     finally { stripFor.busy = false; }
   }
 
@@ -4309,7 +5288,7 @@
       document.body.appendChild(chip);
     }
     const html = `${ic("film")}<span><b>${esc(q.name)}</b> · ${i + 1} of ${q.ids.length}</span>
-      ${next ? `<button class="mv-btn" data-a="next">${ic("next")} Next</button>` : ""}<button class="mv-x" data-a="stop" aria-label="Stop playing the movie">${ic("x")}</button>`;
+      ${next ? `<button class="mv-btn" data-a="next">${ic("next")} ${uiText("Next", "Suivant")}</button>` : ""}<button class="mv-x" data-a="stop" aria-label="${uiText("Stop playing the movie", "Arrêter la lecture du film")}">${ic("x")}</button>`;
     if (chip.dataset.at !== `${m[1]}`) { chip.innerHTML = html; chip.dataset.at = m[1]; }
     const v = document.querySelector("#VideoJsPlayer video, video.vjs-tech");
     if (v && !hooked.has(v)) {
@@ -4351,7 +5330,7 @@
     if (t) return (CH.tagId = String(t.id));
     if (!create) return null;
     const made = await gql(M.tagCreate, { i: { name: CHAPTER_TAG, ignore_auto_tag: true,
-      description: "Made by Movies Toolkit: marks where each scene starts in a full-movie file." } });
+      description: uiText("Made by Movies Toolkit: marks where each scene starts in a full-movie file.", "Créé par Movies Toolkit pour repérer le début de chaque scène du film.") } });
     return (CH.tagId = String(made.tagCreate.id));
   }
   // A scene's chapters, its file's length and its movie: read once per scene.
@@ -4375,7 +5354,7 @@
           custom_fields scene_markers { id title seconds end_seconds primary_tag { id } tags { id } } } }`, { id })]);
       const s = d && d.findScene;
       if (CH.sceneId !== id) return false;
-      if (!s) throw new Error("scene not found");
+      if (!s) throw new Error(uiText("scene not found", "scène introuvable"));
       CH.file = durOf(s);
       CH.name = s.title || (s.files[0] && s.files[0].basename) || "";
       // the movie this file is the whole of, if any: only then is there
@@ -4393,7 +5372,7 @@
         .map((x) => ({ id: String(x.id), title: x.title, seconds: x.seconds, end_seconds: x.end_seconds ?? null,
           primary_tag_id: String(x.primary_tag.id), tag_ids: (x.tags || []).map((t) => String(t.id)) }));
       CH.list = mergeChapters(CH.field, CH.legacy).map((x) => ({ id: `c${++CH.rowN}`, title: x.title, seconds: x.seconds }));
-    } catch (e) { if (CH.sceneId !== id) return false; CH.err = `Could not read the chapters: ${e.message}`; CH.list = CH.list || []; }
+    } catch (e) { if (CH.sceneId !== id) return false; CH.err = `${uiText("Could not read the chapters:", "Lecture des chapitres impossible :")} ${e.message}`; CH.list = CH.list || []; }
     // suggestions sent from the Chapters tab ("Check while watching")
     try {
       const g = localStorage.getItem(`mvGuess:${id}`);
@@ -4410,7 +5389,7 @@
   // while "Added ..." and its Undo stayed in the header. Now the suite's error toast says it and
   // the success line goes (nothing is kept as a success after a failure).
   function saveFailed(e) {
-    CH.err = `Not saved: ${e.message}`;
+    CH.err = `${uiText("Not saved:", "Non enregistré :")} ${e.message}`;
     CH.last = null;
     try { showToast(CH.err, "error"); } catch (_) {}
     drawChapters();
@@ -4455,17 +5434,17 @@
     if (b && CH.batch === b) { clearTimeout(CH.batchTimer); CH.batch = null; }
     if (b) b.flushed = true;
     const entry = b ? chapterEntry(b, removed)
-      : { id: `b${Date.now()}`, at: Date.now(), kind: "chapters", label: `${plural(removed.length, "old chapter marker")} moved into the chapters of ${CH.name || `scene ${scene}`}`,
+      : { id: `b${Date.now()}`, at: Date.now(), kind: "chapters", label: `${plural(removed.length, uiText("old chapter marker", "ancien marqueur de chapitre"))} ${uiText("moved into the chapters of", "transféré dans les chapitres de")} ${CH.name || `scene ${scene}`}`,
         groups: [], scenes: [], chapters: [], markers: { made: [], changed: [], removed } };
     try { await updateLog((L) => L.concat(entry)); }
     catch (e) {
-      log(`chapter log: ${e.message}`, "error");
-      try { showToast(`The old chapter markers were kept: History could not be written (${e.message}).`, "error"); } catch (_) {}
+      log(`${uiText("chapter log:", "historique des chapitres :")} ${e.message}`, "error");
+      try { showToast(`${uiText("The old chapter markers were kept: History could not be written (", "Les anciens marqueurs ont été conservés. Échec d’écriture dans l’historique (")}${e.message}).`, "error"); } catch (_) {}
       return;
     }
     const left = [];
     for (const x of legacy) {
-      try { await gql(M.markerDestroy, { id: x.id }); } catch (e) { left.push(x); log(`chapter marker ${x.id} not deleted: ${e.message}`, "error"); }
+      try { await gql(M.markerDestroy, { id: x.id }); } catch (e) { left.push(x); log(`${uiText("chapter marker", "marqueur de chapitre")} ${x.id} ${uiText("not deleted:", "non supprimé :")} ${e.message}`, "error"); }
     }
     if (CH.sceneId === scene) CH.legacy = left;
   }
@@ -4483,7 +5462,7 @@
   // `after` (1.10.0): the list the field was last written with; no entry for
   // a batch whose every write failed (the field is as it was)
   function chapterEntry(b, removed) {
-    return { id: `b${Date.now()}`, at: Date.now(), kind: "chapters", label: `${plural(b.n, "chapter change")} in ${b.name}`, groups: [], scenes: [],
+    return { id: `b${Date.now()}`, at: Date.now(), kind: "chapters", label: `${plural(b.n, uiText("chapter change", "modification des chapitres"))} in ${b.name}`, groups: [], scenes: [],
       chapters: b.after ? [{ scene: b.scene, before: b.before, after: b.after }] : [], markers: { ...b.markers, removed: removed || b.markers.removed } };
   }
   function flushChapterLog() {
@@ -4498,8 +5477,8 @@
     return chapterQueue.then(() => {
       if (!b.after && !b.markers.removed.length) return;
       return updateLog((L) => L.concat(chapterEntry(b))).catch((e) => {
-        log(`chapter log: ${e.message}`, "error");
-        try { showToast(`History could not be written, so the chapter changes in ${b.name} cannot be undone there: ${e.message}`, "error"); } catch (_) {}
+        log(`${uiText("chapter log:", "historique des chapitres :")} ${e.message}`, "error");
+        try { showToast(`${uiText("History could not be written, so the chapter changes in", "Historique indisponible. Les modifications des chapitres de")} ${b.name} ${uiText("cannot be undone there:", "ne pourront pas être annulées :")} ${e.message}`, "error"); } catch (_) {}
       });
     });
   }
@@ -4512,7 +5491,7 @@
     // the chapter list is not on screen over a fullscreen player: say it there
     if (document.fullscreenElement) {
       showToast(text, /^(Already|No |Could not)/.test(text) ? "warn" : "done",
-        undo ? { label: "Undo", fn: () => { if (CH.last && CH.last.undo === undo) CH.last = null; undo(); } } : null);
+        undo ? { label: uiText("Undo", "Annuler"), fn: () => { if (CH.last && CH.last.undo === undo) CH.last = null; undo(); } } : null);
     }
     setTimeout(() => { if (CH.last && Date.now() - CH.last.at >= 7900) { CH.last = null; drawChapters(); } }, 8000);
   }
@@ -4520,12 +5499,12 @@
     if (!CH.list) return;
     const at = Math.max(0, Math.round(seconds));
     const name = title || chapterTitleAt(CH.list, at);   // its place; later ones renumber after it
-    if (!name) { CH.shown = true; feedback(`Already a chapter at ${fmtTime(at)}.`); return; }
+    if (!name) { CH.shown = true; feedback(`${uiText("Already a chapter at", "Un chapitre existe déjà à")} ${fmtTime(at)}.`); return; }
     const row = { id: `c${++CH.rowN}`, title: name, seconds: at };
     CH.list = CH.list.concat(row).sort((a, b) => a.seconds - b.seconds);
     CH.shown = true; CH.flash = row.id;
     if (folded()) setPref("chapFolded", false);
-    feedback(`Added ${name} at ${fmtTime(at)}`, () => removeChapterRow(row));
+    feedback(`${uiText("Added", "Ajouté")} ${name} at ${fmtTime(at)}`, () => removeChapterRow(row));
     renumberAuto();
     drawChapters(); drawPins();
     saveChapters();
@@ -4533,12 +5512,12 @@
   // Chapters still called "Scene n" by C keep their numbers in order when
   // one is added or removed before them; a name someone typed is left alone.
   function renumberAuto() {
-    (CH.list || []).forEach((r, i) => { if (/^Scene \d+$/.test(r.title) && r.title !== `Scene ${i + 1}`) r.title = `Scene ${i + 1}`; });
+    (CH.list || []).forEach((r, i) => { if (/^Scene \d+$/.test(r.title) && r.title !== `${uiText("Scene", "Scène")} ${i + 1}`) r.title = `${uiText("Scene", "Scène")} ${i + 1}`; });
   }
   function removeChapterRow(row) {
     if (!CH.list) return;
     CH.list = CH.list.filter((x) => x !== row);
-    feedback(`Removed ${row.title} at ${fmtTime(row.seconds)}`, () => addChapter(row.seconds, row.title));
+    feedback(`${uiText("Removed", "Retiré")} ${row.title} at ${fmtTime(row.seconds)}`, () => addChapter(row.seconds, row.title));
     renumberAuto();
     drawChapters(); drawPins();
     saveChapters();
@@ -4562,7 +5541,7 @@
       for (const f of fields || []) client.cache.evict({ id: "ROOT_QUERY", fieldName: f });
       client.cache.gc();
       client.refetchQueries({ include: "active" });
-    } catch (e) { log(`Stash's views were not read again: ${e.message}`); }
+    } catch (e) { log(`${uiText("Stash's views were not read again:", "Vues Stash non actualisées :")} ${e.message}`); }
   }
   let refetchTimer = 0;
   // writes come in runs (a run here, Undo): once, after the last
@@ -4625,10 +5604,10 @@
     m.id = "mv-dotmenu";
     // a popup: role="menu" keeps it solid under see-through panels (THEME)
     m.setAttribute("role", "menu");
-    m.setAttribute("aria-label", `Chapter ${row.title}`);
+    m.setAttribute("aria-label", `${uiText("Chapter", "Chapitre")} ${row.title}`);
     m.innerHTML = `<b>${esc(row.title)} · ${fmtTime(row.seconds)}</b>
-      <button class="mv-btn" role="menuitem" data-a="rm">${ic("x")} Remove chapter</button>
-      <button class="mv-btn" role="menuitem" data-a="list">${ic("flag")} Show chapters</button>`;
+      <button class="mv-btn" role="menuitem" data-a="rm">${ic("x")} ${uiText("Remove chapter", "Retirer le chapitre")}</button>
+      <button class="mv-btn" role="menuitem" data-a="list">${ic("flag")} ${uiText("Show chapters", "Afficher les chapitres")}</button>`;
     m.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
     m.style.top = `${Math.max(8, y - 110)}px`;
     m.addEventListener("click", (e2) => {
@@ -4665,7 +5644,7 @@
       // under see-through panels (audit R2)
       el.setAttribute("role", "dialog");
     }
-    el.setAttribute("aria-label", "Chapters");
+    el.setAttribute("aria-label", uiText("Chapters", "Chapitres"));
   }
   function drawChapters() {
     let el = document.getElementById("mv-chap");
@@ -4686,31 +5665,31 @@
     }
     placeChapters(el);
     const list = CH.list || [], fold = folded();
-    const head = `<div class="mv-chh">${ic("flag")}<b>Chapters${list.length ? ` (${list.length})` : ""}</b>
-      ${CH.last ? `<span class="mv-chlast">${esc(CH.last.text)}${CH.last.undo ? ` <button class="mv-link" data-c="undo">Undo</button>` : ""}</span>` : ""}
+    const head = `<div class="mv-chh">${ic("flag")}<b>${uiText("Chapters", "Chapitres")}${list.length ? ` (${list.length})` : ""}</b>
+      ${CH.last ? `<span class="mv-chlast">${esc(CH.last.text)}${CH.last.undo ? ` <button class="mv-link" data-c="undo">${uiText("Undo", "Annuler")}</button>` : ""}</span>` : ""}
       <span class="mv-grow"></span>
-      ${fold ? "" : `<button class="mv-btn mv-sm" data-c="add" title="Add a chapter where the player is (C)">${ic("plus")} Add here</button>`}
-      <button class="mv-btn mv-sm" data-c="fold" title="${fold ? "Show the chapters" : "Fold to one line"}">${fold ? "Show" : "Hide"}</button></div>`;
+      ${fold ? "" : `<button class="mv-btn mv-sm" data-c="add" title="${uiText("Add a chapter where the player is (C)", "Ajouter un chapitre à la position de lecture (C)")}">${ic("plus")} ${uiText("Add here", "Ajouter ici")}</button>`}
+      <button class="mv-btn mv-sm" data-c="fold" title="${fold ? uiText("Show the chapters", "Afficher les chapitres") : uiText("Fold to one line", "Réduire à une ligne")}">${fold ? uiText("Show", "Afficher") : uiText("Hide", "Masquer")}</button></div>`;
     if (fold) { el.innerHTML = head; el.dataset.fold = "1"; return; }
     el.dataset.fold = "";
     el.innerHTML = `${head}
       ${CH.err ? `<div class="mv-note mv-err">${esc(CH.err)}</div>` : ""}
-      ${CH.loading ? `<div class="mv-muted">Reading the chapters…</div>` : ""}
+      ${CH.loading ? `<div class="mv-muted">${uiText("Reading the chapters…", "Lecture des chapitres…")}</div>` : ""}
       <div class="mv-clist">${list.map((r) => `<div class="mv-crow3${r.id === CH.flash ? " mv-new" : ""}${r.saving ? " saving" : ""}" data-row="${esc(r.id)}">
-        <button class="mv-tbtn" data-c="seek" title="Play from here">${fmtTime(r.seconds)}</button>
-        <input class="mv-ctitle2" data-title="1" value="${esc(r.title)}" aria-label="Title">
-        <button class="mv-btn mv-sm" data-c="now" title="Move it to where the player is">Set to now</button>
-        <button class="mv-x" data-c="del" aria-label="Remove" title="Remove">${ic("x")}</button></div>`).join("")}
-      ${!list.length && !CH.loading ? `<div class="mv-muted">No chapters yet. Press <b>C</b> where a scene starts.</div>` : ""}</div>
-      ${CH.guess.length ? `<div class="mv-sh">Suggested · not saved yet</div>
-        ${CH.guess.map((g, i) => `<div class="mv-crow3 mv-ghost"><button class="mv-tbtn" data-c="gseek" data-i="${i}" title="Play from here">${fmtTime(g.seconds)}</button>
+        <button class="mv-tbtn" data-c="seek" title="${uiText("Play from here", "Lire à partir d’ici")}">${fmtTime(r.seconds)}</button>
+        <input class="mv-ctitle2" data-title="1" value="${esc(r.title)}" aria-label="${uiText("Title", "Titre")}">
+        <button class="mv-btn mv-sm" data-c="now" title="${uiText("Move it to where the player is", "Déplacer à la position de lecture")}">${uiText("Set to now", "Position actuelle")}</button>
+        <button class="mv-x" data-c="del" aria-label="${uiText("Remove", "Retirer")}" title="${uiText("Remove", "Retirer")}">${ic("x")}</button></div>`).join("")}
+      ${!list.length && !CH.loading ? `<div class="mv-muted">${uiText("No chapters yet. Press", "Aucun chapitre. Appuie sur")} <b>C</b> ${uiText("where a scene starts.", "au début de la scène.")}</div>` : ""}</div>
+      ${CH.guess.length ? `<div class="mv-sh">${uiText("Suggested · not saved yet", "Suggestion · non enregistrée")}</div>
+        ${CH.guess.map((g, i) => `<div class="mv-crow3 mv-ghost"><button class="mv-tbtn" data-c="gseek" data-i="${i}" title="${uiText("Play from here", "Lire à partir d’ici")}">${fmtTime(g.seconds)}</button>
           <span class="mv-gname">${esc(g.title)}</span>
-          <button class="mv-btn mv-sm" data-c="gnow" data-i="${i}" title="Move it to where the player is">Set to now</button>
-          <button class="mv-x" data-c="gdel" data-i="${i}" aria-label="Drop it">${ic("x")}</button></div>`).join("")}
-        <div class="mv-line"><button class="mv-btn mv-sm mv-pri" data-c="addguess">${ic("check")} Save ${plural(CH.guess.length, "chapter")}</button>
-          <button class="mv-link" data-c="noguess">Discard</button></div>` : ""}
-      <div class="mv-chf"><span class="mv-muted"><b>C</b> add · <b>Shift+C</b> remove · right-click a pin</span>
-        <span class="mv-grow"></span>${CH.group && !list.length && !CH.guess.length ? `<button class="mv-link" data-c="guess">Guess from the movie</button>` : ""}</div>`;
+          <button class="mv-btn mv-sm" data-c="gnow" data-i="${i}" title="${uiText("Move it to where the player is", "Déplacer à la position de lecture")}">${uiText("Set to now", "Position actuelle")}</button>
+          <button class="mv-x" data-c="gdel" data-i="${i}" aria-label="${uiText("Drop it", "Retirer")}">${ic("x")}</button></div>`).join("")}
+        <div class="mv-line"><button class="mv-btn mv-sm mv-pri" data-c="addguess">${ic("check")} ${uiText("Save", "Enregistrer")} ${plural(CH.guess.length, "chapter")}</button>
+          <button class="mv-link" data-c="noguess">${uiText("Discard", "Abandonner")}</button></div>` : ""}
+      <div class="mv-chf"><span class="mv-muted"><b>C</b> ${uiText("add ·", "ajouter ·")} <b>Shift+C</b> ${uiText("remove · right-click a pin", "retirer · clic droit sur un repère")}</span>
+        <span class="mv-grow"></span>${CH.group && !list.length && !CH.guess.length ? `<button class="mv-link" data-c="guess">${uiText("Guess from the movie", "Estimer depuis le film")}</button>` : ""}</div>`;
   }
   const rowOf = (el) => { const r = el.closest("[data-row]"); return r && (CH.list || []).find((x) => String(x.id) === r.dataset.row); };
   function onChapClick(ev) {
@@ -4741,14 +5720,14 @@
   // take a while, and it used to run each time the list opened.
   async function guessChapters() {
     if (!CH.group) return;
-    CH.err = ""; CH.last = { text: "Looking it up…", at: Date.now() }; drawChapters();
+    CH.err = ""; CH.last = { text: uiText("Searching…", "Recherche en cours…"), at: Date.now() }; drawChapters();
     try {
       const c = { key: `g:${CH.group.id}`, title: CH.group.name, links: (CH.group.urls || []).map(movieKeyOf).filter(Boolean), names: [], scenes: [] };
       const src = await chapterSources(CH.group, c);
       const g = suggestChapters(src.ae, src.movie, CH.file);
       CH.guess = g.rows; CH.guessFrom = g.from;
-      CH.last = CH.guess.length ? null : { text: "No scene times found.", at: Date.now() };
-    } catch (e) { CH.last = null; CH.err = `Could not guess: ${e.message}`; }
+      CH.last = CH.guess.length ? null : { text: uiText("No scene times found.", "Aucun horaire de scène trouvé."), at: Date.now() };
+    } catch (e) { CH.last = null; CH.err = `${uiText("Could not guess:", "Estimation impossible :")} ${e.message}`; }
     drawChapters();
   }
 
@@ -4783,7 +5762,7 @@
     if (ev.shiftKey) {
       const row = nearestChapter(CH.list, v.currentTime);
       CH.shown = true;
-      if (row) removeChapterRow(row); else feedback("No chapter before this point.");
+      if (row) removeChapterRow(row); else feedback(uiText("No chapter before this point.", "Aucun chapitre avant ce point."));
     } else addChapter(v.currentTime);
   }
   document.addEventListener("keydown", onDocKey, true);
@@ -4822,7 +5801,7 @@
     const b = document.createElement("button");
     b.type = "button";
     b.className = "minimal btn btn-secondary mv-chbtn";
-    b.title = "Chapters (C adds one)";
+    b.title = uiText("Chapters (C adds one)", "Chapitres (C pour ajouter)");
     b.innerHTML = ic("flag");
     b.addEventListener("click", () => {
       if (CH.shown && !folded()) { CH.shown = false; setPref("chapFolded", true); } else { CH.shown = true; setPref("chapFolded", false); }
@@ -4845,12 +5824,14 @@
   // part in (partHere: its own page, Groups pages, a scene's page, or something of its own still
   // held: a scene's chapters, the queue chip, an open menu). The route signal gives the keys back.
   function tick() {
+    filmNav();
     if (!labelsWatched) renameLabels();
     if (!partHere(location.pathname, { page: !!pageEl, sid: CH.sceneId, chip: !!document.getElementById("mv-queue"), menu: !!document.getElementById("mv-dotmenu") })) return;
     ensureEntry(); if (!stripHooked || !stripSeen) ensureStrip(); queueTick(); chaptersTick(); if (pageEl) focusFromUrl(); syncKeys();
   }
   setInterval(() => { try { tick(); } catch (e) { log(e.message); } }, 800);
   RT.onRoute(() => { syncKeys(); labelsSoon(0); });
+  if(hasPage)setTimeout(filmNav,0);
 
   // ── The suite's to-do hub: Insights' Actions tab calls these ─────────────
   // Every plugin script loads on every Stash page, so the hub finds this
@@ -4861,14 +5842,14 @@
   // refused while a job of ours runs (read fresh from the config).
   async function hubLoad(refresh) {
     if (!S.cands || refresh) await loadAll();
-    if (S.err) throw new Error(`Movies Toolkit could not read your library: ${S.err}`);
-    if (!S.cands) throw new Error("Movies Toolkit could not read your scenes.");
+    if (S.err) throw new Error(`${uiText("Movies Toolkit could not read your library:", "Lecture de la bibliothèque impossible :")} ${S.err}`);
+    if (!S.cands) throw new Error(uiText("Movies Toolkit could not read your scenes.", "Lecture des scènes impossible."));
   }
   async function hubFresh() { await pollRun(); return hubBusy(S.run); }
   async function hubServer() {
     await checkServer();
     if (!S.server || !S.server.ok)
-      throw new Error(`Movies Toolkit's server part is not answering${S.server && S.server.err ? `: ${S.server.err}` : ""}. It needs Python 3 on the Stash server.`);
+      throw new Error(`${uiText("Movies Toolkit's server part is not answering", "Le serveur de Movies Toolkit ne répond pas")}${S.server && S.server.err ? `: ${S.server.err}` : ""}. It needs Python 3 on the Stash server.`);
   }
   function hubCounts() {
     const n = { ready: 0, pick: 0, todo: 0, byname: 0 };
@@ -4897,17 +5878,17 @@
     async scan() {
       await hubLoad(false);
       await hubServer();
-      if (!serverScan()) throw new Error(`The scan needs the server part ${SCAN_MIN}. Settings > Plugins: update Movies Toolkit, then Reload plugins.`);
+      if (!serverScan()) throw new Error(`${uiText("The scan needs the server part", "L’analyse nécessite le serveur")} ${SCAN_MIN}. Settings > ${uiText("Plugins: update Movies Toolkit, then Reload plugins.", "Plugins : mets à jour Movies Toolkit, puis recharge les plugins.")}`);
       const busy = await hubFresh();
       if (busy) throw new Error(busy);
       const list = pileList("todo");
-      if (!list.length) return "Nothing to scan: every movie in your scenes is scanned or made.";
+      if (!list.length) return uiText("Nothing to scan: every movie in your scenes is scanned or made.", "Tous les films détectés sont déjà analysés ou créés.");
       await startScan(list);
-      if (!runActive()) throw new Error(S.msg || "The scan did not start.");
-      return `Scanning ${plural(list.length, "movie")} as a Stash task. It only reads: nothing is made.`;
+      if (!runActive()) throw new Error(S.msg || uiText("The scan did not start.", "L’analyse n’a pas démarré."));
+      return `${uiText("Scanning", "Analyse")} ${plural(list.length, "movie")} ${uiText("as a Stash task. It only reads: nothing is made.", "comme tâche Stash en lecture seule.")}`;
     },
     async run(key) {
-      if (key !== "ready") throw new Error("Movies Toolkit has no quick action for that.");
+      if (key !== "ready") throw new Error(uiText("Movies Toolkit has no quick action for that.", "Aucune action rapide pour cette demande."));
       await hubLoad(false);
       await hubServer();
       const old = oldServer();
@@ -4917,11 +5898,11 @@
       // exactly what Find's ready sheet starts with every row ticked:
       // openSheet's sheet, then its Run in the background
       const keys = pileList("ready").map((c) => c.key);
-      if (!keys.length) return "Nothing to make: no movie is ready.";
+      if (!keys.length) return uiText("Nothing to make: no movie is ready.", "Aucun film prêt à créer.");
       S.sheet = { kind: "make", keys, opts: { ...S.defaults }, ready: true, off: new Set() };
       await startSheet("bg");
-      if (!runActive()) { S.sheet = null; render(); throw new Error(S.msg || "The run did not start."); }
-      return `Making ${plural(keys.length, "movie")} as a Stash task. History can undo it.`;
+      if (!runActive()) { S.sheet = null; render(); throw new Error(S.msg || uiText("The run did not start.", "Le traitement n’a pas démarré.")); }
+      return `${uiText("Making", "Création")} ${plural(keys.length, "movie")} ${uiText("as a Stash task. History can undo it.", "comme tâche Stash. Annulation possible dans Historique.")}`;
     },
   };
 
@@ -5296,7 +6277,7 @@
       const lab = `<span class="sxs-l"><b id="${lid}">${esc(it.label)}</b>${it.hint ? `<span>${esc(it.hint)}</span>` : ""}</span>`;
       let c;
       if (t === "text" || t === "number")
-        c = `<input class="sxs-in" type="${t === "number" ? "number" : it.secret ? "password" : "text"}"${t === "number" && it.min != null ? ` min="${it.min}"` : ""}${t === "number" && it.max != null ? ` max="${it.max}"` : ""} data-sxs-t="${esc(it.k)}" value="${esc(val)}" placeholder="${esc(has ? "Saved: type a new one to replace it" : it.ph || "")}" aria-labelledby="${lid}" spellcheck="false" autocomplete="off"${S.busy ? " disabled" : ""}>`;
+        c = `<input class="sxs-in" type="${t === "number" ? "number" : it.secret ? "password" : "text"}"${t === "number" && it.min != null ? ` min="${it.min}"` : ""}${t === "number" && it.max != null ? ` max="${it.max}"` : ""} data-sxs-t="${esc(it.k)}" value="${esc(val)}" placeholder="${esc(has ? uiText("Saved: enter a replacement","Enregistrée · saisir une nouvelle clé") : it.ph || "")}" aria-labelledby="${lid}" spellcheck="false" autocomplete="off"${S.busy ? " disabled" : ""}>`;
       else if (t === "choice")
         c = `<span class="sxs-seg" role="group" aria-labelledby="${lid}">${it.opts.map(([v, l]) => `<button type="button" class="${val === v ? "on" : ""}" aria-pressed="${val === v}" data-sxs-c="${esc(it.k)}" data-v="${esc(v)}"${S.busy ? " disabled" : ""}>${esc(l)}</button>`).join("")}</span>`;
       else
@@ -5305,13 +6286,13 @@
     }
     function html() {
       if (!o.groups.length) return "";
-      if (S.err && !S.map) return `<div class="sxs-grid"><section class="sxs-g" style="--acc:var(--sx-re)"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">Settings</b></div>
-        <div class="sxs-row"><span class="sxs-l"><b>Not read: ${esc(S.err)}</b><span>Nothing is shown until they are read, so nothing can be saved over them.</span></span><button type="button" class="sxs-btn" data-sxs-a="read">Read again</button></div></section></div>`;
-      if (!S.map) return `<div class="sxs-grid"><section class="sxs-g"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">Settings</b></div><div class="sxs-row"><span class="sxs-l"><span>Reading the settings…</span></span></div></section></div>`;
+      if (S.err && !S.map) return `<div class="sxs-grid"><section class="sxs-g" style="--acc:var(--sx-re)"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">${uiText("Settings","Réglages")}</b></div>
+        <div class="sxs-row"><span class="sxs-l"><b>${uiText("Not read:","Lecture impossible :")} ${esc(S.err)}</b><span>${uiText("Settings are protected until they can be read.","Les réglages restent protégés tant que la lecture est impossible.")}</span></span><button type="button" class="sxs-btn" data-sxs-a="read">${uiText("Read again","Relire")}</button></div></section></div>`;
+      if (!S.map) return `<div class="sxs-grid"><section class="sxs-g"><div class="sxs-h"><span class="sxs-ico">${svg("cog")}</span><b role="heading" aria-level="2">${uiText("Settings","Réglages")}</b></div><div class="sxs-row"><span class="sxs-l"><span>${uiText("Reading settings…","Lecture des réglages…")}</span></span></div></section></div>`;
       return `<div class="sxs-grid">${o.groups.map((g) => `<section class="sxs-g" style="--acc:var(--sx-${esc(g.c || "gr")})" aria-label="${esc(g.title)}">
         <div class="sxs-h"><span class="sxs-ico">${svg(g.icon)}</span><b role="heading" aria-level="2">${esc(g.title)}</b></div>
         <div class="sxs-rows">${g.items.map((it) => row(it, S.map)).join("")}</div></section>`).join("")}</div>
-        <p class="sxs-note">Saved as you change them. The same settings are in Stash's Settings &gt; Plugins &gt; ${esc(o.name)}.</p>`;
+        <p class="sxs-note">${uiText("Changes are saved automatically. Also available in Stash Settings → Plugins →","Sauvegarde automatique. Aussi disponible dans les paramètres Stash → Plugins →")} ${esc(o.name)}.</p>`;
     }
     function css() {
       if (typeof document === "undefined" || !document.head) return;
@@ -5382,7 +6363,7 @@
         const m = await o.update((cur) => { const n = { ...(cur || {}) }; if (v === undefined) delete n[it.k]; else n[it.k] = v; return n; });
         if (m && typeof m === "object") S.map = { ...m };
         else { S.map = { ...S.map }; if (v === undefined) delete S.map[it.k]; else S.map[it.k] = v; }
-        o.toast("Saved", "done");
+        o.toast(uiText("Saved","Enregistré"), "done");
         if (o.changed) { try { o.changed(it.k, v, S.map); } catch (_) {} }
       } catch (e) { o.toast(`Not saved: ${(e && e.message) || e}`, "error"); }
       S.busy = false; draw();
@@ -5456,6 +6437,14 @@
   --pu: var(--sx-pu); --ma: var(--sx-ma); --acc: var(--bl); }
 .mv { max-width: 1180px; margin: 24px auto 48px; padding: 18px; color: var(--tx); font-size: 14px; text-align: left;
   background: var(--bg); border-radius: 16px; border: 1px solid var(--sx-deep); border-top-color: var(--sx-slab); box-shadow: 0 20px 50px -20px rgba(0,0,0,calc(.7*var(--sx-k))); }
+.mv-films fieldset{border:0;min-width:0;padding:0}
+.mv-films .mv-line{gap:9px;flex-wrap:wrap;margin:10px 0}
+.mv-films input:not([type=checkbox]){background:var(--card);color:inherit;border:1px solid currentColor;border-radius:6px;padding:7px;max-width:100%}
+.mv-films input[type=number]{width:92px}
+.mv-film-row{display:grid;grid-template-columns:22px minmax(0,1fr) auto auto;align-items:center;gap:12px;border-top:1px solid #8996a444;padding:9px 0;overflow-wrap:anywhere}
+.mv-film-row input{width:17px;height:17px}
+.mv-film-row .mv-line{margin:0}
+@media(max-width:720px){.mv-film-row{grid-template-columns:22px minmax(0,1fr) auto}.mv-film-row .mv-line{grid-column:2/-1}}
 .mv[data-tab="movies"] { --acc: var(--or); } .mv[data-tab="chapters"] { --acc: var(--gr); } .mv[data-tab="history"] { --acc: var(--pu); }
 .mv *, #mv-chap *, .mv-strip *, #mv-queue *, #mv-dotmenu * { box-sizing: border-box; }
 .mv button, #mv-chap button, .mv-strip button, #mv-queue button, #mv-dotmenu button { font: inherit; }
@@ -5512,7 +6501,43 @@
 .mv-cfoot { margin-top: 10px; }
 .mv-ch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
 .mv-ch b { color: var(--hi); }
-.mv-choices { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 8px; }
+.mv-sc-meta {margin:6px 0;padding:10px 12px;border-left:2px solid #618295;overflow-wrap:anywhere}
+.mv-sc-meta details {margin:6px 0;cursor:pointer}
+.mv-reason {display:block;margin-top:4px}
+.mv-weak {margin:10px 0}
+.mv-weak summary {cursor:pointer}
+.mv-choices .mv-probable {border-left:3px solid #65d8ac}
+.mv-likely {color:#65d8ac}
+.mv-caution {color:#ffd184}
+.mv-choices { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin:10px 0 }
+.mv-choices .mv-choice { display:grid;grid-template-columns:70px minmax(0,1fr);padding:12px;cursor:default;overflow-wrap:anywhere }
+.mv-choices .mv-choice .mv-line {grid-column:1/-1;align-self:end}
+.mv-choices .mv-cov {width:70px;height:98px}
+.mv-compare {padding:12px;background:var(--bg2);border-radius:9px;margin:12px 0;container-type:inline-size}
+.mv-field {display:grid;grid-template-columns:95px repeat(var(--cols),minmax(0,1fr));gap:6px;align-items:stretch;margin:6px 0}
+.mv-field b {align-self:center}
+.mv-proof {margin-top:8px;container-type:inline-size}
+.mv-proofrow {padding:12px 0;border-top:1px solid var(--ui3)}
+.mv-proofpair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:6px 0}
+.mv-proofpair>div {background:var(--ui);border-radius:8px;padding:10px;overflow-wrap:anywhere}
+.mv-proofpair img {float:left;width:112px;max-width:40%;aspect-ratio:16/10;object-fit:contain;margin:0 10px 6px 0}
+.mv-proofpair small {color:var(--tx2)}
+@container (max-width:580px){.mv-proofpair{grid-template-columns:1fr}}
+.mv-language {border:1px solid var(--ui3);background:var(--ui);color:var(--tx);border-radius:6px;padding:5px 8px;font:inherit;max-width:100%}
+.mv-match {padding:12px;background:var(--bg2);border-radius:8px;margin:10px 0;overflow-wrap:anywhere}
+.mv-matchrow {border-top:1px solid var(--ui3);padding:10px 0}
+.mv-matchrow strong {font-size:13px;color:var(--tx2)}
+.mv-match .mv-line {flex-wrap:wrap}
+.mv-recap {margin:8px 0;overflow-wrap:anywhere}
+.mv-recap summary {cursor:pointer;color:var(--hi)}
+.mv-recap li {margin:4px 0}
+.mv-field button {padding:8px;border:1px solid var(--ui3);background:var(--ui);color:var(--tx);border-radius:7px;text-align:left;cursor:pointer;overflow-wrap:anywhere;max-height:190px;overflow:auto}
+.mv-field button[aria-pressed=true]{border-color:#45cab9;background:rgba(42,173,154,.14)}
+.mv-field button:focus-visible,.mv-field button:hover{outline:2px solid var(--bl)}
+.mv-field small {display:block;color:var(--tx2);margin-bottom:4px}
+.mv-field img {display:block;max-width:100%;max-height:135px;object-fit:contain}
+@container (max-width:590px){.mv-field {grid-template-columns:repeat(var(--cols),minmax(0,1fr))}.mv-field b{grid-column:1/-1}}
+@container (max-width:375px){.mv-field {grid-template-columns:1fr}.mv-field span{display:none}}
 .mv-choice { display: flex; align-items: center; gap: 10px; padding: 4px 6px; border-radius: 8px; background: var(--bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2); }
 .mv-cov.mv-sm { width: 30px; height: 42px; }
 #mv-dotmenu { position: fixed; z-index: 1060; min-width: 190px; padding: 8px; color: var(--tx); font-size: 13px; background: linear-gradient(180deg, var(--sx-raise) 0, var(--sx-ui) 64px);
@@ -5670,6 +6695,36 @@ a.mv-sname:hover { color: var(--sx-bl-tx); }
 
   .mv-more2 { display: none; } .mv-cov { width: 34px; height: 48px; } .mv-read { width: 100%; } .mv-sbtns .mv-muted { width: 100%; order: 3; } }
 /* 1.3.0: Find's step card (Galleries Toolkit's flow, Scenes Toolkit 0.5.0) */
+.mv .mv-head{gap:12px;margin-bottom:16px}
+.mv .mv-tabs{margin:0;width:100%;background:none;box-shadow:none;border:0;border-bottom:1px solid var(--ui3);border-radius:0;padding:0;gap:4px;overflow-x:auto;flex-wrap:nowrap}
+.mv .mv-tab{padding:10px 13px;border:0;border-radius:0;flex:none;border-bottom:3px solid transparent}
+.mv .mv-tab.on{border-color:var(--bl);color:var(--hi);background:var(--ui);box-shadow:none}
+.mv .mv-card{box-shadow:none;border:1px solid var(--ui2);border-radius:10px}
+.mv .mv-grp{margin:0;border-radius:0;border-width:0 0 1px}
+.mv .mv-switch{margin:0 0 14px;flex-wrap:wrap}
+.mv .mv-switch .mv-setup{flex-basis:100%}
+.mv .mv-scan{padding-bottom:12px;border-bottom:1px solid var(--ui3)}
+.mv .mv-start{padding:32px 12px;text-align:center}
+.mv .mv-start p{max-width:510px;margin:10px auto 16px;color:var(--tx1b)}
+.mv .mv-films fieldset{margin:0}
+.mv .mv-films [hidden]{display:none!important}
+.mv .mv-batch{background:var(--bg2);border-radius:8px;padding:10px}
+.mv .mv-batch input{flex:1}
+.mv .mv-film-row .mv-line{justify-content:flex-end}
+.mv .mv-evidence{display:inline-block;margin-top:3px;color:var(--tx1b);background:var(--bg2);border-radius:5px;padding:2px 6px}
+.mv .mv-evidence:is([data-stage=prepared],[data-stage=done]){color:var(--gr)}
+.mv .mv-evidence:is([data-stage=review],[data-stage=running]){color:var(--cy)}
+.mv [data-a=audit-query]{width:100%;margin-top:10px}
+.mv .mv-films input::placeholder{color:var(--tx2)}
+.mv .mv-scan .mv-grow{font-size:15px}
+.mv .mv-scan .mv-muted{font-size:13px}
+.mv .mv-film-row .mv-line{min-width:315px}
+@media(max-width:850px){.mv .mv-film-row .mv-line{min-width:0}}
+.mv select[data-nav-place],.mv select[data-mi]{background:var(--ui);color:var(--hi);padding:7px;border-radius:6px;border:1px solid var(--ui3)}
+.mv .mv-films label{margin:0}
+.mv .mv-switch button,.mv .mv-film-row button{white-space:normal}
+.mv .mv-film-row>div{min-width:0}
+@media(max-width:850px){.mv .mv-film-row{grid-template-columns:20px minmax(0,1fr) auto}.mv .mv-film-row .mv-line{grid-column:2/-1;justify-content:flex-start}.mv .mv-read{width:auto}.mv .mv-films .mv-line{gap:6px}.mv .mv-tab{padding:8px}}
 .mv-flow { padding: 14px 16px; margin: 4px 0 12px; border-top-color: color-mix(in srgb, var(--bl) 55%, var(--sx-edge)); }
 .mv-steps { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .mv-step { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--tx2); padding: 2px 10px 2px 3px; border-radius: 8px; background: var(--bg2);
