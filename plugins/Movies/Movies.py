@@ -2314,6 +2314,8 @@ def lookup(st, cand):
                     scraped = st.scrape_group(pick["url"])
             except Exception as e:
                 notes.append("%s: %s" % (SRC_NAME.get(l["src"] if l else "", "?"), e))
+    if pick and pick.get("auto") and not (scraped or movie):
+        pick = None
     # chapters: Adult Empire's scene times, from its movie page
     ae = None
     if cand.get("needMovie"):
@@ -2548,11 +2550,18 @@ def movie_keys(urls):
 
 
 def shared_movie(rows, groups):
-    """A collection is not a film. Require movie evidence on the shared group."""
+    """A linked movie or a complete multi-file group, never a subset of a collection."""
     if not rows:
         return None
     ids = set.intersection(*[{str(g["group"]["id"]) for g in x.get("groups") or []} for x in rows])
-    return next((g for g in groups if str(g["id"]) in ids and movie_keys(g.get("urls"))), None)
+    common = [g for g in groups if str(g["id"]) in ids]
+    linked = next((g for g in common if movie_keys(g.get("urls"))), None)
+    if linked or len(rows) < 2:
+        return linked
+    members = {str(r["id"]) for r in rows}
+    return next((g for g in common if len(members) == len(rows) and
+                 {str(s["id"]) for s in g.get("scenes") or []} == members), None)
+
 
 
 class MovieLock:
@@ -2633,7 +2642,7 @@ def movie_guard(st, job, look):
     fresh = st.scenes(ids)
     if set(fresh) != set(ids):
         return ui_text("Scene list changed. Reload the library.", "Liste de scènes modifiée. Relire la bibliothèque.")
-    groups = st.q("{findGroups(filter:{per_page:-1}){groups{id name urls}}}")["findGroups"]["groups"]
+    groups = st.q("{findGroups(filter:{per_page:-1}){groups{id name urls scenes{id}}}}")["findGroups"]["groups"]
     links = links_of(cand, cand.get("pick") or look.get("pick"))
     d = edition_details(job, look, links)
     # A title page on IAFD can describe a single streaming release.
@@ -2916,9 +2925,9 @@ def run_scan(st, plan):
     """Look every movie candidate up (`items`: the page's candPayload with
     its `sig`), one at a time, and keep each in the results file. Reads
     only: nothing in Stash is changed. A movie scanned in the last 14 days
-    from the same reading is skipped unless `again`. Like the page, a
-    look-up where ThePornDB or Adult Empire failed is not kept, so the next
-    scan asks again. Progress in the config key `run` (kind "scan")."""
+    from the same reading is skipped unless `again`. As on the page,
+    partial matches are retained with provider notes. A provider failure
+    without usable results stays eligible for a retry. Progress in the config key `run` (kind "scan")."""
     run_id = plan["id"]
     items = [x for x in plan.get("items") or [] if isinstance(x, dict) and x.get("key")]
     again = bool(plan.get("again"))
@@ -2977,10 +2986,13 @@ def run_scan(st, plan):
             status["results"] = (status["results"] + [{"key": key, "title": title, "status": "failed", "why": str(e)}])[-200:]
             continue
         k = scan_status(r)
-        status[k] += 1
-        if any(re.match(r"^(ThePornDB|Adult Empire|Adult DVD Marketplace|Adult Film Database)", n) for n in r.get("notes") or []):
+        # A partial lookup may still have usable choices. Only retry if
+        # there is no useful result. Never count an uncached error as a pick.
+        if k == "notfound" and any(re.match(r"^(ThePornDB|Adult Empire|Adult DVD Marketplace|Adult Film Database)", n) for n in r.get("notes") or []):
+            status["failed"] += 1
             status["results"] = (status["results"] + [{"key": key, "title": title, "status": "failed", "why": "; ".join(r["notes"])}])[-200:]
         else:
+            status[k] += 1
             store[key] = dict(lean_look(r), v=CACHE_V, at=int(time.time() * 1000), sig=cand.get("sig") or "", status=k)
             clock["dirty"] = True
         if time.time() - clock["saved"] >= 5:
@@ -3289,7 +3301,7 @@ def scan_here(st, again=False):
         d = st.q("query ($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: -1}) { scenes { %s } } }" % SCAN_SCENE, {"f": f})
         for s in (d.get("findScenes") or {}).get("scenes") or []:
             scenes[str(s["id"])] = s
-    d = st.q('{ findGroups(filter: {per_page: -1, sort: "name", direction: ASC}) { groups { id name urls studio { id name } } } }')
+    d = st.q('{ findGroups(filter: {per_page: -1, sort: "name", direction: ASC}) { groups { id name urls studio { id name } scenes { id } } } }')
     groups = [dict(g, id=str(g["id"])) for g in (d.get("findGroups") or {}).get("groups") or []]
     plan = server_plan(list(scenes.values()), groups, read_results(results_path(st)), int(time.time() * 1000), again)
     if not plan:

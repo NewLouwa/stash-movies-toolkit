@@ -35,3 +35,19 @@ const reverted=T.undoInput(logged,{urls:["new","later"],stash_ids:[tpdbId("new")
 assert.deepEqual(reverted.input.urls,["later","old"]);
 assert.deepEqual(reverted.input.stash_ids,[kept,tpdbId("old")]);
 console.log("Undo restores TPDB and preserves unrelated links");
+
+// The full file and numbered clips already form one complete, unlinked movie.
+const members=Array.from({length:11},(_,i)=>scene(String(i+1),["85"]));
+const existing={id:"85",name:"Series II (2008)",urls:[],scenes:members};
+const completed=T.buildCandidates(members,[existing])[0];
+assert.equal(T.candidateState(completed),"done");
+assert.equal(T.scanList([completed],new Map(),true).length,0);
+const collection={...existing,scenes:[...members,scene("42",["85"])]};
+assert(T.visible(T.buildCandidates(members,[collection])[0]));
+const remaining={...completed,key:"pending",group:null,scenes:completed.scenes.map(x=>({...x,inGroup:false}))};
+const run={results:[completed,remaining].map(c=>({key:c.key,status:"failed"}))};
+const counts=T.pendingScan(run,[completed,remaining],()=>"names");
+assert.equal(counts.todo,1);
+assert.deepEqual(counts.results.map(x=>x.key),["pending"]);
+assert.equal(T.pendingScan(run,[completed,remaining],()=>"pick").results.length,0);
+console.log("Completed film, larger collection, retry list and current counts OK");

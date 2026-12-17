@@ -431,9 +431,13 @@
   function sharedMovie(rows, groups) {
     if (!rows.length) return null;
     const ids = new Set((rows[0].groups || []).map(x => String(x.group.id)));
-    if (!ids.size) return null;
-    return (groups || []).find(g => ids.has(String(g.id)) && (g.urls || []).some(movieKeyOf)
-      && rows.every(s => (s.groups || []).some(x => String(x.group.id) === String(g.id)))) || null;
+    const common = (groups || []).filter(g => ids.has(String(g.id)) &&
+      rows.every(s => (s.groups || []).some(x => String(x.group.id) === String(g.id))));
+    const linked = common.find(g => (g.urls || []).some(movieKeyOf));
+    if (linked || rows.length < 2) return linked || null;
+    const members = new Set(rows.map(s => String(s.id)));
+    return common.find(g => members.size === rows.length && g.scenes?.length === members.size &&
+      g.scenes.every(s => members.has(String(s.id)))) || null;
   }
   function buildCandidates(scenes, groups) {
     const parent = new Map();
@@ -1264,7 +1268,7 @@
       chapterGuess, chapterOps, trimLog, movieLabel, FULL_SEC, parseChapters, chaptersValue, mergeChapters, chaptersUpdate,
       parkedTags, storedJson, verAtLeast, stopLost, chapterKey, tabFromUrl, PLUGIN_VERSION, SERVER_MIN, toastSpec,
       scanSig, pileOf, flowStep, flowPrimary, mergeScan, pickKey, SCAN_MIN, CACHE_V, hubItems, hubJob, hubBusy,
-      visible, statusFor, candPayloadOf, scanList, scanPlanOf,
+      visible, statusFor, candPayloadOf, scanList, scanPlanOf, pendingScan,
       tabUrl, TAB_NAMES, foundScenes, batchWords, armReady, ARM_MS, ARM_MIN_MS, nameCacheOf, NAME_TTL,
       fold, groupOf, groupScenes, folderHit, normDir, folderList, folderScenes, folderTitle, leadNumber, folderCands, folderCounts,
       pollRetryMs, partHere, labelMuts, fullRow,
@@ -1460,8 +1464,8 @@
     if (!r) throw new Error("no answer from the plugin's server part");
     r.at = Date.now();          // newer than a scan's result pulled later from before it
     if (r.pick && r.pick.auto && !S.pick.has(c.key)) S.pick.set(c.key, r.pick);
-    // a site that failed is not kept: the next look-up asks again
-    if (!(r.notes || []).some((n) => /^(ThePornDB|Adult Empire|Adult DVD Marketplace|Adult Film Database)/.test(n)) && (r.scraped || r.movie || (r.choices || []).length || (r.searched || []).length))
+    const failedSource=(r.notes||[]).some(n=>/^(ThePornDB|Adult Empire|Adult DVD Marketplace|Adult Film Database)/.test(n));
+    if (r.scraped || r.movie || (r.choices||[]).length || (!failedSource && (r.searched||[]).length))
       cachePut(c.key, { v: CACHE_V, sig: scanSig(c), ...leanLook(r) });
     return r;
   }
@@ -2134,8 +2138,12 @@
       if (goneCount >= 3) { S.run.finishedAt = Date.now(); S.run.lost = true; }
     }
     if (S.run.kind === "scan") {
-      // a scan only reads: its finds show as they come (every fourth poll), nothing to read again
-      if (S.run.finishedAt) { await pullResults(); render(); return; }
+      // Another tab or the splitter may have linked files during the scan.
+      if (S.run.finishedAt) {
+        try { await reloadGroups(); }
+        catch (_) { S.msg=uiText("Could not refresh memberships. Refresh before creating a movie.","Rattachements non actualisés. Actualise avant de créer un film."); }
+        await pullResults(); render(); return;
+      }
       if (++pollN % 4 === 0 && (await pullResults()) && !S.sheet && pageEl && !pageEl.contains(document.activeElement)) render();
       drawRun();
       pollSlow = pollAway(); pollTimer = setTimeout(pollRun, pollSlow ? POLL_AWAY : 3000);
@@ -3101,19 +3109,32 @@
   // ── A run, while it goes and when it is over ────────────────────────────
   function scanCounts(R) {
     const c = (n, text, cls) => (n ? `<span class="mv-rc${cls ? ` ${cls}` : ""}"><b>${fmtN(n)}</b> ${text}</span>` : "");
-    return [c(R.found, uiText("found", "trouvés"), "mv-c-gr"), c(R.byname, uiText("by title", "par titre"), "mv-c-bl"), c(R.pick, uiText("to review", "à départager"), "mv-c-ye"), c(R.notfound, "introuvables"),
+    return [c(R.found, uiText("found", "trouvés"), "mv-c-gr"), c(R.byname, uiText("by title", "par titre"), "mv-c-bl"), c(R.pick, uiText("to review", "à départager"), "mv-c-ye"), c(R.notfound, uiText("not found","introuvables")), c(R.todo, uiText("not scanned","non analysés")),
       c(R.skipped, uiText("already scanned", "déjà analysés")), c(R.failed, uiText("failures", "échecs"), "mv-c-re")].join("");
+  }
+  function pendingScan(run, candidates, status) {
+    const current={found:0,byname:0,pick:0,notfound:0,todo:0,results:[]};
+    const pending=new Set();
+    for(const c of candidates.filter(visible)){
+      const state=status(c);
+      if(pileOf(state)==="todo"){ current.todo++; pending.add(c.key); }
+      else if(Object.hasOwn(current,state)) current[state]++;
+    }
+    current.results=(run.results||[]).filter(x=>x.status==="failed" && pending.has(x.key));
+    return current;
   }
   function runCard() {
     const R = S.run;
     if (!R) return "";
     if (R.kind === "scan" && R.finishedAt) {
       if (!["find","history"].includes(S.tab)) return "";
-      const fails = (R.results || []).filter((x) => x.status === "failed");
-      const how = R.lost ? "interrompue" : R.stopped ? uiText("stopped", "arrêtée") : uiText("completed", "terminée");
+      const live = S.tab==="find" && Array.isArray(S.cands);
+      const summary=live?pendingScan(R,S.cands,statusOf):R;
+      const fails = (summary.results || []).filter((x) => x.status === "failed");
+      const how = R.lost ? uiText("interrupted","interrompue") : R.stopped ? uiText("stopped", "arrêtée") : uiText("completed", "terminée");
       return `<div class="mv-card mv-run mv-runend"><div class="mv-ch">${ic(R.lost ? "x" : "check")}<b>${uiText("Scan", "Analyse")} ${how}</b><span class="mv-muted"></span>
           <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="${uiText("Dismiss", "Fermer")}">${ic("x")}</button></div>
-        <div class="mv-rcs">${scanCounts(R) || `<span class="mv-muted">${uiText("No results.", "Aucun résultat.")}</span>`}</div>
+        <div class="mv-rcs">${live?uiText("Remaining · ","À traiter · "):""}${scanCounts(summary) || `<span class="mv-muted">${uiText("No results.", "Aucun résultat.")}</span>`}</div>
         ${fails.length ? `<details class="mv-det"><summary>${fails.length} ${uiText("searches to retry", "recherches à réessayer")}</summary>${fails.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}</div>`;
     }
     const n = R.done + R.skipped + R.failed;
@@ -4713,7 +4734,7 @@
     if (ev.target.closest("[data-sxs-host]")) return;   // 1.9.4: the Settings cards handle their own clicks (the root's data-tab would match)
     const d = t.dataset;
     if (d.cbopen) handOver(d.cbopen);
-    if (d.tab) { leaveFocus(); setTab(d.tab); if(d.tab!=="full"&&!S.groups)loadAll(); S.armed = false; S.msg = ""; render(); return; }
+    if (d.tab) { leaveFocus(); setTab(d.tab); if(d.tab!=="full"&&!S.groups)loadAll(); else if(d.tab==="find" && !runActive() && !S.refreshing) loadAll(true); S.armed = false; S.msg = ""; render(); return; }
     if (d.filter) { S.filter = d.filter; S.shown = 40; render(); return; }
     if (d.tick) {
       const c = candOf(d.tick);

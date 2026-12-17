@@ -127,6 +127,29 @@ class AuditTests(unittest.TestCase):
         row["urls"] = []
         self.assertIsNone(M["movie_guard"](self.st,job,look))
 
+    def test_partial_provider_failure(self):
+        plan = {"id":"test","items":[{"key":"with-choice"},{"key":"without-choice"}]}
+        notes = ["Adult Empire: unavailable"]
+        def lookup(st, cand):
+            return {"notes":notes,"choices":[{"title":"Orbit"}] if cand["key"]=="with-choice" else []}
+        self.st.update_config=lambda fn:fn({})
+        self.st.config=lambda:None
+        self.st.stops=[]
+        with patch.dict(M["run_scan"].__globals__,lookup=lookup,say=lambda *args:None):
+            result=M["run_scan"](self.st,plan)
+        self.assertEqual((result["pick"],result["failed"],result["notfound"]),(1,1,0))
+        self.assertEqual(set(M["read_results"](M["results_path"](self.st))),{"with-choice"})
+
+    def test_exact_unlinked_group(self):
+        rows = list(self.st.rows.values())
+        group = dict(id="1",name="Series II (2008)",urls=[],scenes=rows)
+        self.st.groups={"1":group}
+        self.assertIsNone(M["server_plan"](rows,[group],{},1,True))
+        job={"cand":{"title":"Series 2", "scenes":rows}}
+        self.assertIn("#1",M["movie_guard"](self.st,job,{}))
+        group["scenes"]=rows+[{"id":"99"}]
+        self.assertTrue(M["server_plan"](rows,[group],{},1,True))
+
     def test_replay(self):
         found = M["build_candidates"](list(self.st.rows.values()),list(self.st.groups.values()))
         self.assertEqual([M["candidate_state"](c) for c in found], ["done"])
