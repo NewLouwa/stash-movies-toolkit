@@ -17,18 +17,18 @@ def git(*args):
 entry, = json.loads(git("show", "HEAD:index.yml"))
 version = entry["version"]
 assert re.fullmatch(r"\d+\.\d+\.\d+", version)
-assert entry["id"] == "Movies"
+assert entry["id"] == "MoviesToolkit"
 if len(sys.argv) == 2:
     assert sys.argv[1] == "v" + version
 package = entry["path"]
-assert re.fullmatch(r"Movies-[0-9a-f]{12}\.zip", package)
+assert re.fullmatch(r"MoviesToolkit-[0-9a-f]{12}\.zip", package)
 assert hashlib.sha256((root / package).read_bytes()).hexdigest() == entry["sha256"]
-expected = {"Movies/" + x for x in ("Movies.py", "Movies.js", "Movies.yml", "README.md", "fr/README.md", "LICENSE")}
+expected = {"MoviesToolkit/" + x for x in ("Movies.py", "Movies.js", "MoviesToolkit.yml", "README.md", "fr/README.md", "LICENSE")}
 with zipfile.ZipFile(root / package) as z:
     assert len(z.namelist()) == len(expected) and set(z.namelist()) == expected
     for name in expected:
         data = z.read(name)
-        source = "LICENSE" if name.endswith("/LICENSE") else "plugins/" + name
+        source = "LICENSE" if name.endswith("/LICENSE") else "plugins/Movies/" + name.split("/",1)[1]
         assert data == git("show", "HEAD:" + source), name
         if name.endswith((".py", ".js", ".yml")):
             assert version.encode() in data

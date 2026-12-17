@@ -30,11 +30,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-PLUGIN_ID = "Movies"
+PLUGIN_ID = "MoviesToolkit"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "1.24.0"
+PLUGIN_VERSION = "2.0.0"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -1342,7 +1342,7 @@ class Stash(object):
 
     def setup(self):
         if self._cfg is None:
-            d = self.q("""{ configuration { plugins(include: ["Movies"]) general { stashBoxes { endpoint api_key } } } listScrapers(types: [GROUP]) { id group { urls } } }""")
+            d = self.q("""{ configuration { plugins(include: ["MoviesToolkit"]) general { stashBoxes { endpoint api_key } } } listScrapers(types: [GROUP]) { id group { urls } } }""")
             plugins = (d.get("configuration") or {}).get("plugins") or {}
             mine = plugins.get(PLUGIN_ID) or {}
             box = next((b for b in (d["configuration"]["general"].get("stashBoxes") or []) if re.search("theporndb", b["endpoint"], re.I)), None)
@@ -3352,7 +3352,7 @@ def media_indexer(args):
         raise ValueError("Review too large")
     run=subprocess.run([sys.executable,"-I","-B",str(bridge)],input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=165)
     if run.returncode or len(run.stdout)>4000000:
-        raise ValueError("MediaIndexer unavailable")
+        raise ValueError("Movie Splitter unavailable")
     return json.loads(run.stdout)
 
 

@@ -27,7 +27,7 @@ with sync_playwright() as pw:
       const scenes=[1,2,3].map(i=>({id:String(i),title:"Orbite Scene "+i,urls:[],groups:[],
         files:[{duration:1200,path:"/data/Studio.Alpha.Orbite.2026/a.mp4",basename:"Orbite Scene "+i+" 1080p.mp4"}]}));
       S.tab="find"; S.filter="all"; S.groups=[]; S.cands=buildCandidates(scenes,[]); S.scenes=scenes; S.readAt=Date.now();
-      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"1.24.0"};
+      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"2.0.0"};
       const c=S.cands[0]; S.open.add(c.key);
       const x={title:"Orbite",studio:"Studio Alpha",date:"2025-01-01",src:"tpdb_scene",url:"https://theporndb.net/scenes/orbite",score:.8,probable:true,
         evidence:["Titre exact","Studio reconnu depuis le dossier","Durée cumulée compatible · écart de 3,78 s","Année différente · 2025 / 2026","Correspondance individuelle des scènes à vérifier"]};

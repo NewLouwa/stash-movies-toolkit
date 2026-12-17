@@ -40,7 +40,7 @@ with sync_playwright() as pw:
         studio:{id:'1',name:i===0?'Éditions du Lac':'Atelier Bleu'},tags:[],urls:['https://example.invalid/films/'+s.id],duration:s.files[0].duration,
         director:'Camille Exemple',synopsis:i%2?'':'Voyage documentaire',front_image_path:null,back_image_path:null}));
       S.fold.paths=[];S.fold.folders=titles.map(t=>'/Cinéma/'+t);
-      S.server={checked:true,ok:true,version:'1.24.0'};S.setup={scrapers:[],stashdb:true,tpdbKey:true};
+      S.server={checked:true,ok:true,version:'2.0.0'};S.setup={scrapers:[],stashdb:true,tpdbKey:true};
       S.cands=[];S.scenes=films;S.readAt=Date.now();S.gfilter="gaps";
       render();
     }""")

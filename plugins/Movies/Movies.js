@@ -21,7 +21,7 @@
   if (window.__MoviesLoaded) return;
   window.__MoviesLoaded = true;
 
-  const PLUGIN_ID = "Movies";
+  const PLUGIN_ID = "MoviesToolkit";
   // Only authored interface text goes through this helper. Never rewrite library data.
   let uiLanguage = "en";
   try { if (localStorage.getItem("movies.ui.language") === "fr") uiLanguage = "fr"; } catch (_) {}
@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "1.24.0";
+  const PLUGIN_VERSION = "2.0.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -2446,6 +2446,7 @@
     const validated=review?.validated!=null&&saved.length===review.saved?.length?review.validated:new Set(saved).size;
     const prepared=review?.expected>0&&!review.conflicts&&validated===review.expected;
     const evidenceText=()=>{
+      if(FI.splitter===false)return linked?uiText("Duration matches a linked movie","Durée concordante avec un film lié"):uiText("Check movie details","Vérifier la fiche");
     const state=complete?uiText("Done · ", "Terminé · ")+review.split.count+uiText(" files organized", " fichiers classés"):
       review?.split?.state==="queued"?uiText("Queued · Stash #", "En attente · Stash #")+review.split.job:
       review?.split?.state==="running"?review.split.stage+" "+review.split.index+"/"+review.split.total:
@@ -2464,6 +2465,9 @@
     const reviews=await serverOp("mediaIndexer",{action:"index"}).catch(()=>null);
     FI.splitter=!!reviews?.reviews && reviews.available!==false;
     FI.reviews=reviews?.reviews || {};
+    if(!FI.splitter) FI.view="all";
+    else if(FI.wasStandalone) FI.view="new";
+    FI.wasStandalone=!FI.splitter;
     const result=await gql("{findTags(filter:{per_page:-1,sort:\"name\"}){tags{id name aliases}}}");
     FI.tags=result.findTags.tags;
     const seen=new Map();
@@ -2484,6 +2488,7 @@
     return (FI.rows||[]).filter(r=>(FI.view==="all"||r.bucket===FI.view)&&(!FI.q||r.title.toLowerCase().includes(FI.q.toLowerCase()))&&(!FI.pending||!r.organized));
   }
   function filmTabs(){
+    if(FI.splitter===false)return `<span>${uiText("Local inventory · No split status","Inventaire local · Découpage non vérifié")}</span> · <button class="mv-link" data-tab="find">${uiText("Identify scenes","Identifier des scènes")}</button> · <button class="mv-link" data-tab="folder">${uiText("Search a folder","Chercher dans un dossier")}</button>`;
     return [["new",uiText("Needs identification", "À identifier")],["active",uiText("In progress", "En cours")],["done",uiText("Completed", "Terminés")],["all",uiText("All", "Tous")]].map(([key,label])=>{
       const count=key==="all"?FI.rows.length:FI.rows.filter(r=>r.bucket===key).length;
       return `<button class="mv-btn ${FI.view===key?"mv-pri":""}" aria-pressed="${FI.view===key}" data-fi="view" data-view="${key}">${label} (${count})</button>`
@@ -2529,7 +2534,7 @@
       <p>${uiText("Other tags and the Organized flag are preserved.", "Les autres étiquettes et le statut Organisé sont conservés.")}</p><ol style="max-height:12rem;overflow:auto">${plan.rows.map(r=>`<li>${esc(r.title)}</li>`).join("")}</ol>
       <div class="mv-line"><button class="mv-btn" data-fi="cancel">${uiText("Cancel", "Annuler")}</button><button class="mv-btn mv-pri" data-fi="apply">${uiText("Confirm", "Confirmer")} ${plan.remove?uiText("removing", "le retrait"):uiText("adding", "l’ajout")} ${uiText("in Stash", "dans Stash")}</button></div></section>`:""}
       <div data-film-list>${filmTable()}</div>`:`<div class="mv-start">
-        <b>${uiText("Find movies to process", "Repérer les films à traiter")}</b><p>${uiText("Choose a minimum duration and scan for reviews in progress and movies to identify. Completed splits are hidden by default.", "Choisis la durée minimale puis lance l’analyse pour retrouver les revues en cours et les films à identifier. Les films déjà découpés sont masqués par défaut.")}</p>
+        <b>${uiText("Find movies to process", "Repérer les films à traiter")}</b><p>${uiText("Choose a minimum duration to list candidates. A long scene may not be a movie.", "Choisis une durée minimale pour repérer les candidats. Une scène longue ne suffit pas à identifier un film.")}</p>
         <button class="mv-link" data-tab="folder">${uiText("Search a folder", "Chercher dans un dossier")}</button> · <button class="mv-link" data-tab="find">${uiText("Identify scenes", "Identifier des scènes")}</button></div>`}</fieldset></div>`;
   }
   function filmInput(t){

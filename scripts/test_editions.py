@@ -29,7 +29,7 @@ with sync_playwright() as pw:
       const {S,render,jobFor,groupCand}=demo;
       const g={id:"12",name:"Orbite",tags:[],urls:["https://theporndb.net/movies/orbite"],scenes:[],director:"Alex"};
       S.tab="movies"; S.groups=[g]; S.gopen=g.id; S.cands=[]; S.scenes=[];
-      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"1.24.0"};
+      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"2.0.0"};
       S.look.set("g:12",{state:"ok",scraped:{name:"Orbite",date:"2001-02-03",studio:{name:"Alpha",stored_id:"1"}},
         movie:{title:"Orbite",date:"2020-04-04",studio:"Beta",studio_id:"2",scenes:[],director:"Lou"}});
       window.job=()=>jobFor(groupCand(g),"fill");
