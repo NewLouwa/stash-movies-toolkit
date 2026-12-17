@@ -2624,14 +2624,14 @@
     button.disabled=true;
     button.textContent=uiText("Opening…","Ouverture…");
     try{
-      const result=await prepareFilm(id,true);
+      const result=await prepareFilm(id,true,button.dataset.catalogTicket);
       if(result==="identified")showToast(uiText("Movie identified. Reopen to continue.","Film identifié. Rouvre le découpage pour continuer."));
       else if(result)await filmReview(id);
     }catch(e){showToast(e.message,"error")}
     finally{openingSplit=false;button.disabled=false;button.textContent=text}
   }
-  async function prepareFilm(id,resume=false){
-    const info=await serverOp("mediaIndexer",{action:"inspect",scene:id});
+  async function prepareFilm(id,resume=false,catalogTicket){
+    const info=await serverOp("mediaIndexer",{action:"inspect",scene:id,...(catalogTicket?{request:JSON.stringify({catalogTicket})}:{})});
     if(resume&&info?.review)return true;
     if(!info?.titles?.length)throw Error(uiText("File inaccessible or multiple files attached.", "Fichier inaccessible ou plusieurs fichiers associés."));
     const box=document.createElement("dialog");
@@ -2761,7 +2761,7 @@
         tracks.append(row)
       });update()
     }
-    async function choose(film,b){
+    async function choose(film,b,loaded){
       const epoch=++version;pending=true;reset();
       for(const x of films.children)x.setAttribute("aria-pressed",x===b?"true":"false");
       chosenFilm=film;saveFilm.hidden=!!review;
@@ -2769,7 +2769,7 @@
       name.value=film.title;
       live.textContent=uiText("Searching TPDB and StashDB for scenes and durations…", "Recherche des scènes et durées sur TPDB et StashDB…");
       try{
-        const result=await call("scenes",{ticket:film.ticket});
+        const result=loaded||await call("scenes",{ticket:film.ticket});
         if(epoch!==version)return;
         if(!result?.groups)throw Error();
         catalog=result;result.groups.forEach((g,i)=>g.original=i);choices=result.groups.map(g=>g.options.length===1?0:undefined);
@@ -2834,7 +2834,14 @@
     find("[data-search]").onclick=search;
     document.body.append(box);box.showModal();
     reset();
-    if(info.confirmed){
+    if(info.linkedCatalog){
+      const {film, catalog:linked}=info.linkedCatalog;
+      const b=document.createElement("button");
+      b.className="mv-btn";b.textContent=[film.title,film.studio,film.date,"TPDB"].filter(Boolean).join(" · ");
+      b.onclick=()=>choose(film,b,linked);films.append(b);
+      find("[data-info]").textContent=uiText("From the linked TPDB edition. Check the order and times before saving.","Édition TPDB du groupe. Vérifie l’ordre et les horaires avant de valider.");
+      choose(film,b,linked)
+    }else if(info.confirmed){
       const f=info.confirmed,b=document.createElement("button");
       b.className="mv-btn";b.textContent=[f.title,f.studio,f.date,f.source].filter(Boolean).join(" · ");
       b.onclick=()=>choose(f,b);films.append(b);
@@ -4552,7 +4559,7 @@
       if(data.rows.some(r=>r.bonus || r.conflict)) body+=`<p class="mv-note">${uiText("Bonus or conflict detected. Check catalog order and durations before linking.", "Bonus ou conflit détecté. Vérifie l’ordre du catalogue et les durées avant toute association.")}</p>`;
       for(const f of [...data.full,...data.unplaced]) {
         const candidate=data.full.includes(f)||f.seconds>=FULL_SEC;
-        const split=candidate&&S.server?.splitter?`<button type="button" class="mv-btn mv-pri mv-sm" data-split-file="${esc(f.id)}" ${state.busy?"disabled":""}>${uiText("Open Movie Splitter","Ouvrir le découpage")}</button>`:"";
+        const split=candidate&&S.server?.splitter?`<button type="button" class="mv-btn mv-pri mv-sm" data-split-file="${esc(f.id)}" data-catalog-ticket="${esc(f.catalogTicket||"")}" ${state.busy?"disabled":""}>${uiText("Open Movie Splitter","Ouvrir le découpage")}</button>`:"";
         body+=`<div class="mv-note mv-line"><span>${link(f.id)} · ${time(f.seconds)} · ${data.full.includes(f)?uiText("Possible full movie", "Film complet possible"):f.seconds>=FULL_SEC?uiText("Long file to check", "Fichier long à vérifier"):uiText("Check position", "Position à vérifier")} ${uiText("· not counted", "· hors décompte")}</span>${split}</div>`;
       }
       body+=data.rows.map(r=>{

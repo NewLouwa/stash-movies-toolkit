@@ -37,6 +37,10 @@ with sync_playwright() as pw:
         const args=JSON.parse(o.body).variables.a;
         if(args?.mode==="mediaIndexer"){
           (window.splitCalls??=[]).push([args.action,args.scene]);
+          if(args.action==="inspect" && JSON.parse(args.request).catalogTicket==="catalog" && !window.hasCuts){
+            const groups=[1207,899,1401,1334,134,1134].map((duration,i)=>({number:i+1,options:[{title:"Chapter "+(i+1),sources:["TPDB"],studio:"Alpha",performers:["Artist"],duration,linked:true}]}));
+            return {ok:true,json:async()=>({data:{runPluginOperation:{titles:[{title:"Orbite"}],sets:[],duration:7059,identity:"x",linkedCatalog:{film:{title:"Orbite",ticket:"film"},catalog:{groups,notes:[],ticket:"tracks"}}}}})};
+          }
           const result=args.action==="inspect"?{titles:[{source:"Stash",title:"Orbite"}],sets:[],identity:"x",duration:7059,review:window.hasCuts?{cuts:[{},{}]}:null}:{html:"<h1>Review</h1>"};
           return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
         }
@@ -50,7 +54,7 @@ with sync_playwright() as pw:
         if(args?.mode==="reconcile"){
           const cmd=JSON.parse(args.command);
           window.lastAction=cmd.action;
-          const result={film:"Orbite",duration:4500,token:"ok",linked:0,full:[],unplaced:[{id:"19",seconds:7059},{id:"20",seconds:60}],rows:[
+          const result={film:"Orbite",duration:4500,token:"ok",linked:0,full:[],unplaced:[{id:"19",seconds:7059,catalogTicket:"catalog"},{id:"20",seconds:60}],rows:[
             {number:1,title:"Orbite",seconds:1234,hits:[{id:"8",title:"Orbite",seconds:1234,exact:true}],occupied:[],canLink:true}]};
           return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
         }
@@ -102,11 +106,16 @@ with sync_playwright() as pw:
     split=page.locator("[data-split-file]")
     assert split.count()==1 and split.get_attribute("data-split-file")=="19"
     split.click()
+    assert page.locator(".ms-track").count()==6
+    assert "Chapter 6" in page.locator(".ms-track").last.inner_text()
+    assert "Artist" in page.locator(".ms-track").first.inner_text()
+    assert page.locator("dialog select[data-source]").input_value()=="estimate"
+    assert "01:41:49" in page.locator("[data-summary]").inner_text()
     page.click("[data-cancel]")
     page.evaluate("window.hasCuts=true")
     split.click()
     page.frame_locator("iframe").locator("h1").wait_for()
-    assert page.evaluate("window.splitCalls")==[["inspect","19"],["movies","19"],["inspect","19"],["open","19"]]
+    assert page.evaluate("window.splitCalls")==[["inspect","19"],["inspect","19"],["open","19"]]
     page.locator("dialog > button").click()
     page.evaluate("demo.S.server.splitter=false;demo.render()")
     assert split.count()==0

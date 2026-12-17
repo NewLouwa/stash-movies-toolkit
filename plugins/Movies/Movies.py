@@ -929,7 +929,8 @@ def tpdb_movie(d):
     for x in d.get("scenes") or []:
         ids = [lc(v) for v in (x.get("id"), x.get("_id"), x.get("slug"), x.get("uuid")) if v is not None and v != ""]
         scenes.append({"ids": ids, "id": str(x.get("id") or ""), "title": x.get("title") or "", "duration": parse_duration(x.get("duration")),
-                       "performers": names(x.get("performers")), "url": x.get("url") or ""})
+                       "performers": names(x.get("performers")), "url": x.get("url") or "",
+                       "tags": names(x.get("tags")), "date": x.get("date"), "studio": (x.get("site") or {}).get("name")})
     markers = []
     for x in d.get("markers") or []:
         st = parse_duration(x.get("start_time"))
@@ -1843,6 +1844,27 @@ def match_inventory(group, movie, library):
     return result
 
 
+def cache_split_catalog(result, movie):
+    # Use the adapter's expiring candidate store. Only an opaque handle crosses the UI.
+    import secrets
+    bridge = splitter_path()
+    if not bridge.is_file() or not movie.get("title") or not movie.get("scenes"):
+        return
+    for f in result["full"] + result["unplaced"]:
+        if f not in result["full"] and (f.get("seconds") or 0) < 4200:
+            continue
+        folder = bridge.parent / "candidate-cache"
+        ticket = secrets.token_hex(18)
+        data = {"identity": "group-file:" + str(f["id"]), "data": movie}
+        try:
+            folder.mkdir(mode=0o700, exist_ok=True)
+            with (folder / ticket).open("x", encoding="utf8") as out:
+                json.dump(data, out)
+            f["catalogTicket"] = ticket
+        except OSError:
+            continue
+
+
 def reconcile(st, cmd):
     gid = str(cmd["group"])
     group = audit_group(st, gid)
@@ -1865,6 +1887,8 @@ def reconcile(st, cmd):
         raise ValueError("Film TPDB inaccessible.")
     result = match_inventory(group, movie, library_pages(st) if movie["scenes"] else ())
     if cmd.get("action") == "preview":
+        if not inferred:
+            cache_split_catalog(result, movie)
         if inferred:
             result["message"] = ui_text("Movie inferred from scene. Verify and add its URL to the group before linking.", "Film déduit de la scène. Vérifier et ajouter son lien au groupe avant association.")
             for row in result["rows"]:

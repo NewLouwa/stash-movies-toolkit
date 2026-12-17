@@ -16,6 +16,18 @@ def local(sid="8", key="abc", seconds=1200):
 
 
 class Inventory(unittest.TestCase):
+    def test_catalog_scope(self):
+        import json
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"toolkit.py"
+            path.touch()
+            result={"full":[],"unplaced":[{"id":"19","seconds":7059},{"id":"20","seconds":42}]}
+            with patch.dict(M["cache_split_catalog"].__globals__,splitter_path=lambda:path):
+                M["cache_split_catalog"](result,self.movie)
+            row,short=result["unplaced"]
+            assert "catalogTicket" not in short
+            assert json.loads((path.parent/"candidate-cache"/row["catalogTicket"]).read_text())=={"identity":"group-file:19","data":self.movie}
+
     def setUp(self):
         self.group = {"id":"3", "name":"Test", "members":{}, "urls":["https://theporndb.net/movies/test"]}
         self.movie = {"id":"1","duration":6000,"title":"Test","scenes":[
