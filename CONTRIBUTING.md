@@ -1,3 +1,5 @@
+[Français](fr/CONTRIBUTING.md)
+
 # Contributing
 
 Start from main and keep changes scoped to Movies Toolkit. Follow the [test guide](docs/technique.md) and include a regression test for a bug fix. Use English and French for interface strings. Keep labels separate from stored keys and metadata. Never commit private library data, provider keys or identifiable screenshots. Use fictional fixtures.

@@ -12,6 +12,8 @@ English is the default. Choose **Français** in the header to switch the interfa
 
 ## Install in Stash
 
+**Upgrading from 1.x?** Back up your database, settings and plugin directory. Remove the old `Movies` before installing `MoviesToolkit`. Both use the same `/movies` page. Reconfigure settings and schedules. [Migration](docs/installation.md) · [Privacy](PRIVACY.md)
+
 1. In **Settings → Plugins**, add a plugin source named **Movies Toolkit**. Use a separate local path such as `movies-public` and paste this URL.
 
    ```text
@@ -23,7 +25,6 @@ English is the default. Choose **Français** in the header to switch the interfa
 
 **Requirements** — Stash with Python 3 available as `python` in the Stash runtime. The plugin uses the Python standard library. Inventory, chapter navigation and tagging work without an API key. Movie Splitter is a separate optional service, excluded from this package. Its controls appear only when the adapter responds.
 
-**Already using Movies?** Back up the database, configuration and plugin directory first. The original and this edition share the ID `Movies`. Use one installation only. [Migration, provider setup and troubleshooting](docs/installation.md) · [Release notes](CHANGELOG.md)
 
 ## Find full movies
 

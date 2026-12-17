@@ -1,4 +1,12 @@
+[Français](fr/CHANGELOG.md)
+
 # Release notes
+
+## 2.0.0
+
+- Install under the independent ID `MoviesToolkit`. Back up and remove `Movies` 1.x first. Restore settings and schedules manually.
+- Search scenes or folders from local inventory without a Movie Splitter service. Keep all duration candidates visible when no split status is available.
+- Validate the catalog on stock Stash v0.32.1 including removal, a clean install and replacement of 1.24.0.
 
 ## 1.24.0
 

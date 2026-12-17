@@ -11,6 +11,8 @@ Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin
 
 ## Installation dans Stash
 
+**Depuis la 1.x** sauvegarde la base, la configuration et le dossier du plugin. Retire l’ancienne version `Movies` avant d’installer `MoviesToolkit`. Les deux utilisent la page `/movies`. Reconfigure les réglages et les tâches. [Migration](docs/installation.md) · [Confidentialité](PRIVACY.md)
+
 1. Dans **Paramètres → Plugins**, ajoute une source nommée **Movies Toolkit**. Choisis un chemin local distinct comme `movies-public` et colle cette adresse.
 
    ```text
@@ -22,7 +24,6 @@ Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin
 
 **Prérequis** — Stash avec Python 3 disponible sous le nom `python` dans son environnement. Le plugin utilise la bibliothèque standard de Python. L’inventaire, les chapitres et les étiquettes fonctionnent sans clé API. Movie Splitter est un service facultatif séparé. Ses commandes apparaissent lorsque l’adaptateur répond.
 
-**Déjà utilisateur de Movies ?** Sauvegarde la base, la configuration et le dossier du plugin. Le projet original et cette édition partagent l’identifiant `Movies`. Conserve une seule installation. [Migration, sources et dépannage](docs/installation.md) · [Historique en anglais](../CHANGELOG.md)
 
 ## Du fichier au film classé
 

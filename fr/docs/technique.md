@@ -7,17 +7,13 @@
 
 ## Installer et mettre à jour
 
-1. Sauvegarder la base Stash, la configuration et le dossier installé du plugin, fichiers cachés compris. Attendre la fin des tâches.
-2. Vérifier la version et le SHA-256 de l’archive avec `index.yml`. Le paquet contient `Movies/Movies.yml`, `Movies/Movies.js`, `Movies/Movies.py`, les guides anglais et français et la licence. Python 3 doit être disponible pour Stash.
-3. Placer le dossier Movies sous le répertoire des plugins. Lors d’une mise à jour, remplacer les fichiers distribués dans le dossier existant en conservant ses données. Une seule copie du manifeste doit déclarer l’identifiant `Movies`.
-4. Recharger les plugins dans Stash, actualiser le navigateur et ouvrir `/movies?tab=full`. Vérifier la version, le raccourci unique et l’état des sources. Consulte le [guide de migration](installation.md) avant de changer de source.
-5. En cas de problème, remettre les fichiers de la version sauvegardée puis recharger les plugins. Le retour à une version antérieure ne défait aucune écriture dans la bibliothèque.
+[Installation et migration](installation.md)
 
 ## Composants
 
 | Élément | Responsabilité |
 | --- | --- |
-| Movies.yml | Déclaration du plugin, paramètres et exécution Python |
+| MoviesToolkit.yml | Déclaration du plugin, paramètres et exécution Python |
 | Movies.js | Navigation, rendu, appels GraphQL à Stash, sélection et prévisualisation |
 | Movies.py | Recherches externes, traitement des tâches et contrôles avant écriture |
 | Movie Splitter | Service facultatif séparé de préparation et de validation des segments |

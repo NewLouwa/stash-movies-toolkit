@@ -6,10 +6,7 @@ English · [Français](../fr/docs/technique.md)
 
 ## Installation and upgrades
 
-1. Back up Stash configuration, its database and the installed plugin folder including hidden files. Wait for tasks to finish.
-2. Verify the archive version and SHA-256 against `index.yml`. The package includes the manifest, JavaScript, Python, English and French plugin references and the license. Stash needs Python 3.
-3. Install the Movies folder under the plugin directory. On upgrades replace distributed files in place, retaining local data. Keep one manifest with the ID `Movies`.
-4. Reload Stash plugins, refresh the browser and visit `/movies?tab=full`. Verify the version, navigation shortcut and providers. Use the [migration checklist](installation.md) before changing sources.
+[Installation and migration](installation.md)
 
 ## Components
 

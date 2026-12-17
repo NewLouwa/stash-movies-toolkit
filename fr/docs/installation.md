@@ -11,7 +11,7 @@ Le premier écran indique les versions du moteur et de Python, ainsi que les sou
 ## Installation existante
 
 - Termine les tâches du plugin et sauvegarde la base, la configuration et tout le dossier Movies, fichiers cachés inclus. Garde cette sauvegarde hors du répertoire des plugins.
-- Si tu utilises déjà ce catalogue, choisis **Mettre à jour** sur la même source. Évite toute désinstallation préalable.
+- Version 1.x, y compris 1.24.0 → 2.0.0 : note les réglages et tâches planifiées. Désinstalle l’ancien plugin `Movies`, puis installe `MoviesToolkit` et reconfigure-le. Le changement d’identifiant empêche la mise à jour directe. Les caches et historiques ne sont pas transférés. Pour les prochaines versions 2.x, utilise la mise à jour de la même source.
 - Si tu changes d’édition, note la source et les réglages, puis déplace l’ancien dossier hors des plugins avant d’activer cette édition. Conserve un seul manifeste Movies actif. Archive l’historique séparément et évite de mélanger les caches ou journaux de versions incompatibles.
 - Recharge les plugins, actualise la page et vérifie le raccourci, la version et le nombre de films. Prévisualise une fiche connue avant une opération en lot. Pour revenir en arrière, arrête les tâches, restaure le plugin et les réglages précédents, puis recharge. Cela n’annule pas les modifications de la bibliothèque.
 

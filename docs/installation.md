@@ -11,7 +11,7 @@ The first-use panel reports the engine version, Python and configured sources. I
 ## Existing installations
 
 - Stop plugin tasks and back up the Stash database, configuration and the entire Movies folder, including hidden files. Keep this backup outside the plugin tree.
-- If you already use this catalog, choose **Update** on the same source. Do not uninstall first.
+- From 1.x including 1.24.0, record your settings and schedules. Uninstall `Movies`, install `MoviesToolkit` and configure it again. The ID change prevents an in-place update. Caches and plugin history are not transferred. For subsequent 2.x releases, update on the same source.
 - If migrating from another Movies edition, note the source and settings. Move the old folder outside the plugins tree before enabling this one. Do not keep two Movies manifests active. Preserve any original history separately. Avoid mixing caches or repair logs from incompatible versions.
 - Reload plugins, refresh and verify one shortcut, the expected version and the group count. Preview a known match before a batch update. If rollback is necessary, stop tasks, restore the previous plugin and settings, then reload. A plugin rollback does not reverse library edits.
 
