@@ -20,7 +20,7 @@ with sync_playwright() as pw:
     page.evaluate("""()=>{
         window.PluginApi={register:{route:(p,f)=>window.mount=f},React:{
             useRef:()=>({current:document.querySelector('#app')}),useEffect:f=>f(),createElement:()=>null}};
-        window.fetch=async()=>({ok:true,json:async()=>({data:{}})});
+        window.fetch=async()=>({ok:true,json:async()=>({data:{runPluginOperation:{ok:true,splitter:true,version:"2.0.0"}}})});
     }""")
     page.evaluate("localStorage.setItem('movies.ui.language','fr')")
     page.add_script_tag(content=js)
@@ -29,12 +29,17 @@ with sync_playwright() as pw:
       const {S,render,jobFor,groupCand}=demo;
       const g={id:"12",name:"Orbite",tags:[],urls:["https://theporndb.net/movies/orbite"],scenes:[],director:"Alex"};
       S.tab="movies"; S.groups=[g]; S.gopen=g.id; S.cands=[]; S.scenes=[];
-      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={checked:true,ok:true,version:"2.0.0"};
+      S.setup={scrapers:[],stashdb:true,tpdbKey:true}; S.server={splitter:true,checked:true,ok:true,version:"2.0.0"};
       S.look.set("g:12",{state:"ok",scraped:{name:"Orbite",date:"2001-02-03",studio:{name:"Alpha",stored_id:"1"}},
         movie:{title:"Orbite",date:"2020-04-04",studio:"Beta",studio_id:"2",scenes:[],director:"Lou"}});
       window.job=()=>jobFor(groupCand(g),"fill");
       window.fetch=async(u,o)=>{
         const args=JSON.parse(o.body).variables.a;
+        if(args?.mode==="mediaIndexer"){
+          (window.splitCalls??=[]).push([args.action,args.scene]);
+          const result=args.action==="inspect"?{titles:[{source:"Stash",title:"Orbite"}],sets:[],identity:"x",duration:7059,review:window.hasCuts?{cuts:[{},{}]}:null}:{html:"<h1>Review</h1>"};
+          return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
+        }
         if(args?.mode==="checkAssociations"){
           const cmd=JSON.parse(args.command);
           window.proofAction=cmd.action;
@@ -45,7 +50,7 @@ with sync_playwright() as pw:
         if(args?.mode==="reconcile"){
           const cmd=JSON.parse(args.command);
           window.lastAction=cmd.action;
-          const result={film:"Orbite",duration:4500,token:"ok",linked:0,full:[],unplaced:[],rows:[
+          const result={film:"Orbite",duration:4500,token:"ok",linked:0,full:[],unplaced:[{id:"19",seconds:7059},{id:"20",seconds:60}],rows:[
             {number:1,title:"Orbite",seconds:1234,hits:[{id:"8",title:"Orbite",seconds:1234,exact:true}],occupied:[],canLink:true}]};
           return {ok:true,json:async()=>({data:{runPluginOperation:result}})};
         }
@@ -94,6 +99,17 @@ with sync_playwright() as pw:
     page.click("[data-slot='1']")
     assert page.evaluate("window.lastAction")=="preview"
     assert page.locator(".mv-match").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    split=page.locator("[data-split-file]")
+    assert split.count()==1 and split.get_attribute("data-split-file")=="19"
+    split.click()
+    page.click("[data-cancel]")
+    page.evaluate("window.hasCuts=true")
+    split.click()
+    page.frame_locator("iframe").locator("h1").wait_for()
+    assert page.evaluate("window.splitCalls")==[["inspect","19"],["movies","19"],["inspect","19"],["open","19"]]
+    page.locator("dialog > button").click()
+    page.evaluate("demo.S.server.splitter=false;demo.render()")
+    assert split.count()==0
     page.click("[data-proof='12'][data-mode=preview]")
     page.locator("[data-proof='12'][data-mode=apply]").wait_for()
     assert "pHash + OSHash" in page.inner_text(".mv-proof")

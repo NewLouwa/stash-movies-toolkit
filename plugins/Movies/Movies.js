@@ -2579,8 +2579,24 @@
     }
     FI.selected.clear();FI.status=done.length+uiText(" updates verified.", " mise(s) à jour vérifiée(s).");
   }
-  async function prepareFilm(id){
+  let openingSplit=false;
+  async function openGroupSplit(button){
+    if(openingSplit || FI.busy)return;
+    const id=button.dataset.splitFile;
+    const text=button.textContent;
+    openingSplit=true;
+    button.disabled=true;
+    button.textContent=uiText("Opening…","Ouverture…");
+    try{
+      const result=await prepareFilm(id,true);
+      if(result==="identified")showToast(uiText("Movie identified. Reopen to continue.","Film identifié. Rouvre le découpage pour continuer."));
+      else if(result)await filmReview(id);
+    }catch(e){showToast(e.message,"error")}
+    finally{openingSplit=false;button.disabled=false;button.textContent=text}
+  }
+  async function prepareFilm(id,resume=false){
     const info=await serverOp("mediaIndexer",{action:"inspect",scene:id});
+    if(resume&&info?.review)return true;
     if(!info?.titles?.length)throw Error(uiText("File inaccessible or multiple files attached.", "Fichier inaccessible ou plusieurs fichiers associés."));
     const box=document.createElement("dialog");
     box.style.cssText="width:min(95vw,860px);max-height:94vh;overflow:auto;background:#101c29;color:#eaf3fa;border:1px solid #476071;border-radius:12px;padding:20px";
@@ -4468,7 +4484,9 @@
       body=`<p><b>${principal.filter(r=>r.linked).length}/${principal.length} ${uiText("main scenes confirmed", "scènes principales confirmées")}</b>${extras?" · "+extras+uiText(" possible extras", " bonus probable(s)"):""} · ${esc(data.film)} · TPDB ${time(data.duration)}</p>`;
       if(data.rows.some(r=>r.bonus || r.conflict)) body+=`<p class="mv-note">${uiText("Bonus or conflict detected. Check catalog order and durations before linking.", "Bonus ou conflit détecté. Vérifie l’ordre du catalogue et les durées avant toute association.")}</p>`;
       for(const f of [...data.full,...data.unplaced]) {
-        body+=`<div class="mv-note">${link(f.id)} · ${time(f.seconds)} · ${data.full.includes(f)?uiText("Possible full movie", "Film complet possible"):f.seconds>=FULL_SEC?uiText("Long file to check", "Fichier long à vérifier"):uiText("Check position", "Position à vérifier")} ${uiText("· not counted", "· hors décompte")}</div>`;
+        const candidate=data.full.includes(f)||f.seconds>=FULL_SEC;
+        const split=candidate&&S.server?.splitter?`<button type="button" class="mv-btn mv-pri mv-sm" data-split-file="${esc(f.id)}" ${state.busy?"disabled":""}>${uiText("Open Movie Splitter","Ouvrir le découpage")}</button>`:"";
+        body+=`<div class="mv-note mv-line"><span>${link(f.id)} · ${time(f.seconds)} · ${data.full.includes(f)?uiText("Possible full movie", "Film complet possible"):f.seconds>=FULL_SEC?uiText("Long file to check", "Fichier long à vérifier"):uiText("Check position", "Position à vérifier")} ${uiText("· not counted", "· hors décompte")}</span>${split}</div>`;
       }
       body+=data.rows.map(r=>{
         const hits=r.hits.map(h=>{
@@ -4682,6 +4700,8 @@
     if(matchButton){ev.preventDefault();checkMatches(matchButton.dataset);return;}
     const edition=ev.target.closest?.("[data-edition]");
     if(edition){ev.preventDefault();changeEdition(edition);return;}
+    const splitFile=ev.target.closest?.("[data-split-file]");
+    if(splitFile){ev.preventDefault();openGroupSplit(splitFile);return}
     const fi=ev.target.closest?.("[data-fi]");
     if(fi){ev.preventDefault();filmAction(fi.dataset);return}
     if(ev.target.closest?.(".mv-films")&&!ev.target.closest?.("[data-go],button[data-tab]"))return;
