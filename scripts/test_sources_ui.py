@@ -32,12 +32,17 @@ with sync_playwright() as pw:
       const x={title:"Orbite",studio:"Studio Alpha",date:"2025-01-01",src:"tpdb_scene",url:"https://theporndb.net/scenes/orbite",score:.8,probable:true,
         evidence:["Titre exact","Studio reconnu depuis le dossier","Durée cumulée compatible · écart de 3,78 s","Année différente · 2025 / 2026","Correspondance individuelle des scènes à vérifier"]};
       S.look.set(c.key,{state:"ok",choices:[{...x,title:"Orbite B",weak:true,probable:false,url:"https://theporndb.net/scenes/b"},x]});
+      S.groups=[{id:"88",name:"Orbite II",scenes:[{id:"99"}]}];
+      let marked=[];
       window.fetch=async(u,o)=>{
         const {variables,query}=JSON.parse(o.body);
         const args=variables.a;
         const ok=data=>({ok:true,json:async()=>({data})});
         if(args?.mode==="manualDone"){
-          return ok({runPluginOperation:{marked:args.done==="yes"?[JSON.parse(args.ids).sort().join(",")]:[]}});
+          const key=args.group?"review:"+args.group:JSON.parse(args.ids).sort().join(",");
+          marked=marked.filter(k=>k!==key);
+          if(args.done===(args.group?"no":"yes"))marked.push(key);
+          return ok({runPluginOperation:{marked}});
         }
         if(args?.mode==="editionReview"){
           return ok({runPluginOperation:{rows:{"1":[{names:["Alex"],source:"StashDB",proof:["oshash","phash"]}]},
@@ -60,6 +65,14 @@ with sync_playwright() as pw:
     page.wait_for_selector("[data-open]",state="detached")
     page.click("[data-filter=manual]")
     assert not page.locator("[data-act=make]").count()
+    assert page.locator("a[href$='?g=88']").count()==1
+    page.click("[data-act=group-review][data-back=no]")
+    page.wait_for_selector("[data-act=group-review][data-back=yes]")
+    assert not page.locator("[data-act=make]").count()
+    page.click("[data-act=group-review][data-back=yes]")
+    page.wait_for_selector("[data-act=group-review]",state="detached")
+    page.click("[data-filter=manual]")
+    assert page.locator("[data-act=group-review]").count()==1
     page.click("[data-mark=no]")
     page.click("[data-open]")
     page.wait_for_selector("[data-act=scene-meta]")

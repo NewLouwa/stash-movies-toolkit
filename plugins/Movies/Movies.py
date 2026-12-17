@@ -2874,6 +2874,23 @@ def manual_done(st, args=None):
                 return set(json.load(f))
         except FileNotFoundError:
             return set()
+    # Existing groups are done by default. Only persist explicit reopenings.
+    if args and "group" in args:
+        gid = str(args["group"])
+        if ("ids" in args or not re.fullmatch("[0-9]{1,20}", gid)
+                or args.get("done") not in ("yes", "no")):
+            raise ValueError("Invalid group review state")
+        if not st.q("query($id:ID!){findGroup(id:$id){id}}", {"id":gid}).get("findGroup"):
+            raise ValueError("Unknown group")
+        with MovieLock(st):
+            marked = read()
+            key = "review:" + gid
+            if args["done"] == "yes":
+                marked.discard(key)
+            else:
+                marked.add(key)
+            audit_store(path, sorted(marked))
+            return marked
     if not args or "ids" not in args:
         return read()
     ids = json.loads(args["ids"])

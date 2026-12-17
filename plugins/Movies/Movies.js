@@ -1861,14 +1861,20 @@
     const r=await serverOp("manualDone",{});
     if(rev===doneRevision && !savingDone && Array.isArray(r?.marked))markedDone=new Set(r.marked);
   }
-  async function setDone(c,done){
+  async function setDone(c,done,group=false){
     if(!c || savingDone || runActive())return;
     savingDone=true;doneRevision++;
     try{
-      const r=await serverOp("manualDone",{ids:JSON.stringify(c.scenes.map(x=>String(x.id))),done:done?"yes":"no"});
-      if(!Array.isArray(r?.marked)||r.marked.includes(doneKey(c))!==done)throw Error();
+      const target=group?{group:String(c.id)}:{ids:JSON.stringify(c.scenes.map(x=>String(x.id)))};
+      const r=await serverOp("manualDone",{...target,done:done?"yes":"no"});
+      if(!Array.isArray(r?.marked)||r.marked.includes(group?"review:"+c.id:doneKey(c))!==(group?!done:done))throw Error();
       markedDone=new Set(r.marked);
-      S.open.delete(c.key);S.on.delete(c.key);S.off.add(c.key);
+      if(group){
+        S.filter="all";
+        S.shown=40;
+      }else{
+        S.open.delete(c.key);S.on.delete(c.key);S.off.add(c.key);
+      }
       if(S.tab==="find" && (!done || !S.cands.some(x=>visible(x)&&filterHit(x))))S.filter="all";
       S.msg=done?uiText("Marked as done. Reopen from Done.","Marqué comme fait. Retrouve-le dans Faits."):uiText("Back in the review list.","Remis à traiter.");
     }catch{S.msg=uiText("Could not save review status.","Impossible d’enregistrer le statut.");}
@@ -3560,22 +3566,35 @@
       ${F.cands.length > F.shown ? `<button class="mv-btn mv-more" data-act="fcmore">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, F.cands.length - F.shown))} more</button>` : ""}`;
   }
 
+  function groupReviewCard(g,done){
+    return `<div class="mv-card mv-line">
+      <b>${esc(g.name)}</b><span class="mv-muted">${uiText("Existing movie","Film existant")} #${esc(String(g.id))} · ${plural(g.scenes?.length||0,"scene")}</span>
+      <span class="mv-grow"></span>
+      <a class="mv-link" href="${PAGE_PATH}?g=${encodeURIComponent(g.id)}">${uiText("Edit movie","Modifier la fiche")}</a>
+      <button class="mv-btn mv-sm" data-act="group-review" data-id="${esc(String(g.id))}" data-back="${done?"no":"yes"}" ${runActive()||savingDone?"disabled":""}>${done?uiText("Reopen","Remettre à traiter"):uiText("Mark as done","Marquer comme fait")}</button>
+    </div>`;
+  }
   function renderFind() {
     if (!S.cands) return `<div data-a="finding">${findingHtml()}</div>`;
     const vis = S.cands.filter(visible);
-    const finished=S.cands.filter(isMarked);
+    const closed=[], review=[];
+    for(const g of S.groups||[]) (markedDone.has("review:"+g.id)?review:closed).push(g);
+    const finished=S.cands.filter(c=>isMarked(c)&&!c.scenes.every(x=>x.inGroup));
     const doneView=S.filter==="manual";
     const counts = Object.fromEntries(FILTERS().map(([k]) => [k, vis.filter((c) => hitFor(c, k)).length]));
     const list = doneView?finished:vis.filter(filterHit);
+    counts.all+=review.length;
+    const cards=(doneView?closed:S.filter==="all"?review:[]).map(existing=>({existing}));
+    const display=doneView?[...list,...cards]:[...cards,...list];
     const n = list.filter(ticked).length;
     return `<div data-a="flow">${!doneView && vis.length?flowHtml():""}</div>
-      <div class="mv-sh mv-listh" role="heading" aria-level="2">${doneView?uiText("Marked as done","Marqués comme faits"):uiText("To review","À traiter")}</div>
+      <div class="mv-sh mv-listh" role="heading" aria-level="2">${doneView?uiText("Done","Faits"):uiText("To review","À traiter")}</div>
       <div class="mv-intro">${doneView?uiText("No library changes. Reopen an item to review it again.","Aucune modification de la bibliothèque. Remets un film à traiter pour le réexaminer."):uiText("From movie links and file names like “Movie - Scene 3”. Open one to see what it would get, pick the right match, or change the scene numbers.", "Recherche par liens et noms de fichiers comme « Film - Scene 3 ». Ouvre une fiche pour vérifier les données, choisir la correspondance ou modifier les numéros.")}</div>
-      <div class="mv-tbar" data-a="list"><button class="mv-chip${doneView?" on":""}" data-filter="manual">✓ ${uiText("Done","Faits")} ${finished.length}</button>${FILTERS().map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
+      <div class="mv-tbar" data-a="list"><button class="mv-chip${doneView?" on":""}" data-filter="manual">✓ ${uiText("Done","Faits")} ${finished.length+closed.length}</button>${FILTERS().map(([k, l]) => counts[k] || k === "all" ? `<button class="mv-chip${S.filter === k ? " on" : ""}" data-filter="${k}">${l} ${fmtN(counts[k])}</button>` : "").join("")}
         <span class="mv-grow"></span>
         <button class="mv-link" ${doneView?"hidden":""} data-act="tickall">${uiText("tick all", "tout cocher")}</button><button class="mv-link" ${doneView?"hidden":""} data-act="ticknone">${uiText("none","aucun")}</button></div>
-      ${list.length ? list.slice(0, S.shown).map(candCard).join("") : emptyHtml(uiText("Nothing here.", "Aucun résultat."), uiText("Another filter shows the rest.", "Essaie un autre filtre."))}
-      ${list.length > S.shown ? `<button class="mv-btn mv-more" data-act="more">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, list.length - S.shown))} more</button>` : ""}
+      ${display.length ? display.slice(0, S.shown).map(x=>x.existing?groupReviewCard(x.existing,doneView):candCard(x)).join("") : emptyHtml(uiText("Nothing here.", "Aucun résultat."), uiText("Another filter shows the rest.", "Essaie un autre filtre."))}
+      ${display.length > S.shown ? `<button class="mv-btn mv-more" data-act="more">${uiText("Show", "Afficher")} ${fmtN(Math.min(40, display.length - S.shown))} ${uiText("more","de plus")}</button>` : ""}
       ${!doneView && list.length ? `<div class="mv-apply" role="navigation" aria-label="${uiText("Ticked movies", "Films cochés")}"><span class="mv-muted">${plural(n, "movie")} ticked</span>${statHtml(S.stat)}
         <button class="mv-btn" data-act="make" ${S.busy || runActive() || !n ? "disabled" : ""}>${ic("check")} ${uiText("Make", "Créer")} ${fmtN(n)} ${uiText("ticked…", "cochés…")}</button></div>` : ""}`;
   }
@@ -4762,6 +4781,7 @@
     const d = t.dataset;
     if (d.cbopen) handOver(d.cbopen);
     if (d.tab) { leaveFocus(); setTab(d.tab); if(d.tab!=="full"&&!S.groups)loadAll(); else if(d.tab==="find" && !runActive() && !S.refreshing) loadAll(true); S.armed = false; S.msg = ""; render(); return; }
+    if (d.act==="group-review"){setDone(S.groups.find(g=>String(g.id)===d.id),d.back==="yes",true);return;}
     if (d.act==="manual-done"){setDone(candOf(d.key),d.mark==="yes");return;}
     if (d.filter) { S.filter = d.filter; S.shown = 40; render(); return; }
     if (d.tick) {

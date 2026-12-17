@@ -133,6 +133,12 @@ class AuditTests(unittest.TestCase):
         M["manual_done"](self.st,args)
         marked=M["manual_done"](self.st)
         self.assertEqual(marked,{"11,12"})
+        review = M["manual_done"]
+        review(self.st,{"group":"1","done":"no"})
+        self.assertEqual(review(self.st),marked | {"review:1"})
+        self.assertEqual(review(self.st,{"group":"1","done":"yes"}),marked)
+        with self.assertRaises(ValueError):
+            review(self.st,{"group":"bad","done":"no"})
         self.assertIsNone(M["server_plan"](rows,[],{},1,True,marked))
         self.assertTrue(M["server_plan"](rows+[dict(rows[0],id="13")],[],{},1,True,marked))
         M["manual_done"](self.st,dict(args,done="no"))
