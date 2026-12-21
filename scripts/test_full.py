@@ -34,7 +34,7 @@ def main(lang):
           if(v.a?.action==='identify')window.confirmed=v.a.scene;
           if(v.a?.action==='refresh')window.refreshRequest=JSON.parse(v.a.request);
           if(v.a?.action==='movies')window.movieRequest=JSON.parse(v.a.request);
-          if(query.includes("runPluginOperation"))data.runPluginOperation=v.a.action==='identify'?{identified:true}:v.a.action==='index'?{reviews:{...(window.confirmed?{[window.confirmed]:{identifiedOnly:true}}:{}),1:{expected:1,saved:['a'],conflicts:0,split:{state:'done',count:1}},7:{expected:1,saved:[],validated:1,conflicts:0},5:{expected:2,saved:['x'],conflicts:0}}}:v.a.action==='inspect'?{titles:[{source:"Stash",title:"Film"}],sets:[],duration:125,identity:'test',review:v.a.scene==="5"?{film:"Film",version:"hash",cuts:[{title:"Saved",start:2,end:59,checked:true},{title:"Second",start:65,end:123}]}:null}:v.a.action==='movies'?{films:[{title:"Film",source:"TPDB",ticket:"film",duration:125}]}:v.a.action==='scenes'?{ticket:"series",notes:[],groups:[60,65].map((duration,i)=>({number:i+1,options:[{title:"Film Scene "+(i+1),duration,sources:["TPDB"],performers:[]}]}))}:v.a.action==='refresh'?{ready:true}:v.a.action==='prepare'?{ready:JSON.parse(v.a.request).rows[1].start===60}:{html:'<h1>Review</h1>'};
+          if(query.includes("runPluginOperation"))data.runPluginOperation=v.a.action==='identify'?{identified:true}:v.a.action==='index'?{reviews:{...(window.confirmed?{[window.confirmed]:{identifiedOnly:true}}:{}),1:{expected:1,saved:['a'],conflicts:0,split:{state:'done',count:1}},7:{expected:1,saved:[],validated:1,conflicts:0},5:{expected:2,saved:['x'],conflicts:0}}}:v.a.action==='inspect'?{titles:[{source:"Stash",title:"Film"}],sets:[],duration:125,identity:'test',review:v.a.scene==="5"?{film:"Film",version:"hash",cuts:[{title:"Saved",start:2,end:59,checked:true},{title:"Second",start:65,end:123}]}:null}:v.a.action==='movies'?{films:[{title:"Film",source:"TPDB",ticket:"film",duration:125}]}:v.a.action==='scenes'?{ticket:"series",notes:[],groups:[60,65].map((duration,i)=>({number:i+1,options:[{title:"Film Scene "+(i+1),duration,linked:v.a.scene!=="5"||i===1,sources:["TPDB"],performers:[]}]}))}:v.a.action==='refresh'?{ready:true}:v.a.action==='prepare'?{ready:JSON.parse(v.a.request).rows[1].start===60}:{html:'<h1>Review</h1>'};
           if(v.a?.action==="index")data.runPluginOperation.queue={ids:["2"],state:"active",results:{}};
           if(v.a?.action?.startsWith("queue"))data.runPluginOperation={queue:{ids:["2"],state:"active",paused:v.a.action==="queuePause",results:{}}};
           if(v.a?.mode==="ping")data.runPluginOperation={ok:true,python:"3.12",version:"2.2.0",splitter:false};
@@ -128,6 +128,7 @@ def main(lang):
         choose_edition()
         targets = page.locator('select[aria-label^="' + label("Segment for","Segment pour") + '"]')
         targets.first.wait_for()
+        assert targets.first.input_value()=="-1" and targets.last.input_value()=="1"
         assert page.locator("[data-source]").is_hidden()
         assert page.locator("[data-cuts]").is_hidden()
         targets.first.select_option("1")

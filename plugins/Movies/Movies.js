@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "2.2.0";
+  const PLUGIN_VERSION = "2.3.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -2782,7 +2782,7 @@
         check.type="checkbox";check.checked=choices[i]!=null;check.disabled=choices[i]===undefined;
         check.setAttribute("aria-label",uiText("Keep ", "Retenir ")+item.title);
         check.onchange=()=>{choices[i]=check.checked?(g.options.length===1?0:undefined):null;list()};
-        body.innerHTML=`<b>${esc(item.title)}</b><small>${esc(item.sources.join(" + "))} · ${esc(item.studio||"")} ${esc(item.date||"")} ${item.linked?uiText("· linked to movie", "· liée au film"):""}</small><small>${esc(item.performers.join(", "))}</small>`;
+        body.innerHTML=`<b>${esc(item.title)}</b><small>${esc(item.sources.join(" + "))} · ${esc(item.studio||"")} ${esc(item.date||"")} ${item.linked?uiText("· linked to movie", "· liée au film"):uiText("· candidate, check before linking","· candidate, à vérifier avant association")}</small><small>${esc(item.performers.join(", "))}</small>`;
         if(g.options.length>1){
           const select=document.createElement("select");select.setAttribute("aria-label",uiText("Variant ", "Variante ")+g.number);
           select.add(new Option(uiText("Choose variant", "Choisir la variante"),""));select.add(new Option(uiText("Ignore", "Ignorer"),"skip"));
@@ -2823,9 +2823,10 @@
         const result=loaded||await call("scenes",{ticket:film.ticket});
         if(epoch!==version)return;
         if(!result?.groups)throw Error();
-        catalog=result;result.groups.forEach((g,i)=>g.original=i);choices=result.groups.map(g=>g.options.length===1?0:undefined);
+        catalog=result;result.groups.forEach((g,i)=>g.original=i);choices=result.groups.map(g=>g.options.length!==1?undefined:(review||g.options[0].linked===true?0:null));
         if(review){
           targets=result.groups.map((g,i)=>{
+            if(g.options.length!==1||g.options[0].linked!==true)return -1;
             const match=review.cuts.flatMap((s,j)=>g.options.some(o=>norm(o.title)===norm(s.title))?[j]:[]);
             if(match.length===1)return match[0];
             return result.groups.length===review.cuts.length&&!result.missing&&g.number===i+1?i:-1
@@ -2833,6 +2834,10 @@
         }
         live.textContent=result.groups.length+uiText(" suggested scenes · ", " scènes proposées · ")+film.title;
         find("[data-notes]").textContent=result.notes.join(" · ");
+        if(result.groups.some(g=>g.options.some(o=>o.linked!==true))){
+          const guidance=review?uiText("Choose a segment only for verified matches.","Choisis un segment uniquement pour les correspondances vérifiées."):uiText("Check the scenes you recognize to preview their durations.","Coche les scènes que tu reconnais pour prévisualiser leurs durées.");
+          live.textContent+=" · "+guidance;
+        }
         if(result.groups.length){
           source.add(new Option(uiText("Published durations · check estimates", "Durées publiées · estimation à vérifier"),"estimate"),0);
           const match=info.sets.findIndex(s=>s.rows.length===result.groups.length);
