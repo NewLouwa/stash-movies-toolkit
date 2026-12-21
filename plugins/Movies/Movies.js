@@ -2715,7 +2715,7 @@
         <label hidden style="flex:1 1 270px">${uiText("Movie page URL", "URL de la fiche du film")}<input type="url" class="form-control" data-url placeholder="https://…" maxlength="1500" autocomplete="off"></label>
         <button class="mv-btn mv-pri" data-search>${uiText("Search", "Rechercher")}</button>
       </div>
-      <small hidden data-sites>TPDB · Adult DVD Marketplace · Adult Film Database · Adult Empire · Data18 · IAFD</small>
+      <small hidden data-sites>TPDB · Adult DVD Marketplace · Adult Film Database · Adult Empire · Data18 · IAFD · IMDb</small>
       <div data-films class="ms-grid"></div><p data-info role="status"></p>
       <h4>${uiText("2 · Find scenes", "2 · Retrouver les scènes")}</h4>
       <div data-live role="status"></div><div data-tracks></div>
