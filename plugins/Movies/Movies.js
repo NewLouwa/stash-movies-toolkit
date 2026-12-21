@@ -2500,6 +2500,7 @@
     FI.selected.clear();FI.rows=null;FI.page=0;FI.plan=null;FI.status="";
     const reviews=await serverOp("mediaIndexer",{action:"index"}).catch(()=>null);
     FI.splitter=!!reviews?.reviews && reviews.available!==false;
+    FI.queue=reviews?.queue;
     FI.reviews=reviews?.reviews || {};
     if(!FI.splitter) FI.view="all";
     else if(FI.wasStandalone) FI.view="new";
@@ -2546,7 +2547,7 @@
       <button class="mv-link" data-fi="all">${uiText("Select filtered results", "Sélectionner les résultats filtrés")}</button>
       <button class="mv-link" data-fi="none">${uiText("Clear selection", "Effacer la sélection")}</button></div>
       ${rows.map(r=>`<div class="mv-film-row"><input type="checkbox" aria-label="${uiText("Select", "Sélectionner")} ${esc(r.title)}" data-film="${esc(r.id)}" ${FI.selected.has(r.id)?"checked":""} ${r.eligible?"":"disabled"}>
-        <div><a href="/scenes/${esc(r.id)}"><b>${esc(r.title)}</b></a><div class="mv-muted"><span class="mv-evidence" data-stage="${r.stage}">${esc(r.evidenceText())}</span> · ${r.organized?uiText("Organized", "Organisé"):uiText("Unorganized", "Non organisé")}</div></div>
+        <div><a href="/scenes/${esc(r.id)}"><b>${esc(r.title)}</b></a>${analysisRow(r.id)}<div class="mv-muted"><span class="mv-evidence" data-stage="${r.stage}">${esc(r.evidenceText())}</span> · ${r.organized?uiText("Organized", "Organisé"):uiText("Unorganized", "Non organisé")}</div></div>
         <span>${fmtTime(r.duration)}</span>
         <div class="mv-line">${!FI.splitter?"":r.ready?`<button class="mv-btn mv-pri" data-fi="review" data-id="${esc(r.id)}">${r.stage==="done"?uiText("View", "Consulter"):r.stage==="running"?uiText("Track", "Suivre"):r.stage==="prepared"?uiText("Check split", "Vérifier le découpage"):uiText("Resume", "Reprendre")}</button><button class="mv-btn" data-fi="refresh" data-id="${esc(r.id)}">${uiText("Metadata", "Métadonnées")}</button>`:r.eligible?`<button class="mv-btn mv-pri" data-fi="prepare" data-id="${esc(r.id)}">${r.bucket==="active"?uiText("Finish splitting", "Compléter le découpage"):uiText("Identify", "Identifier")}</button>`:""}
         <a class="mv-btn" href="/scenes/${esc(r.id)}?mvchapters=1" data-go="/scenes/${esc(r.id)}?mvchapters=1">${uiText("Chapters", "Chapitres")}</a></div></div>`).join("")}
@@ -2554,9 +2555,33 @@
       <span>Page ${FI.page+1} / ${Math.max(1,Math.ceil(list.length/30))}</span>
       <button class="mv-btn" data-fi="next" ${first+30>=list.length?"disabled":""}>${uiText("Next", "Suivant")}</button></div>`;
   }
+  function analysisPanel(){
+    const q=FI.queue;
+    if(!q?.ids?.length)return "";
+    const items=Object.entries(q.results||{}), counts={};
+    for(const [,r] of items)counts[r.status]=(counts[r.status]||0)+1;
+    const reasons={split:uiText("Split in progress","Découpage en cours"),stash:uiText("Stash is busy","Stash occupé"),io:uiText("Disk busy","Disque occupé"),manual:uiText("Paused","En pause"),unavailable:uiText("Waiting for Stash","Attente de Stash")};
+    const phases={idle:uiText("Ready","Prête"),active:uiText("Analysing","Analyse en cours"),done:uiText("Finished","Terminée"),interrupted:uiText("Interrupted","Interrompue")};
+    const label=q.paused?reasons.manual:phases[q.state]||reasons[q.reason]||"…";
+    const resume=q.paused||["idle","interrupted"].includes(q.state);
+    return `<div class="mv-card"><div class="mv-line"><strong>${uiText("Analysis queue","File d’analyse")} · ${items.length}/${q.ids.length}</strong>
+      <progress value="${items.length}" max="${q.ids.length}"></progress><span role="status">${esc(label)} ${q.current?"#"+esc(String(q.current)):""}</span>
+      ${q.state==="done"?"":`<button class="mv-btn" data-fi="${resume?"queueResume":"queuePause"}">${resume?uiText("Start / resume","Démarrer / reprendre"):uiText("Pause","Pause")}</button>`}
+      <button class="mv-link" data-fi="queueStatus">${uiText("Refresh status","Actualiser la file")}</button></div>
+      <div class="mv-muted">${uiText("Plans","Plans")} ${(counts.plan||0)+(counts.existing||0)} · ${uiText("Review","À vérifier")} ${counts.review||0} · ${uiText("Unidentified","Non identifiés")} ${(counts.unknown||0)+(counts.no_title||0)} · ${uiText("Skipped","Ignorés")} ${(counts.changed||0)+(counts.manual_review||0)} · ${uiText("Errors","Erreurs")} ${counts.error||0}</div>
+      <small>${uiText("Low priority. Pauses during splits. Refresh the library to open new plans. No files are cut.","Priorité basse. Pause pendant les découpages. Actualiser la bibliothèque pour ouvrir les nouveaux plans. Aucun découpage.")}</small></div>`;
+  }
+  function analysisRow(id){
+    const q=FI.queue;
+    if(!q?.ids?.includes(id))return "";
+    const r=q.results?.[id];
+    const names={plan:uiText("Plan ready","Plan prêt"),existing:uiText("Existing plan","Plan existant"),review:uiText("Check matches","À vérifier"),unknown:uiText("No unique movie","Film non identifié"),no_title:uiText("Title needed","Titre requis"),changed:uiText("Source changed","Source modifiée"),manual_review:uiText("Manual review","Revue manuelle"),error:uiText("Analysis failed","Échec de l’analyse")};
+    const status=r?names[r.status]:q.current===id?uiText("Current","En traitement"):uiText("Queued","En file");
+    return `<div class="mv-muted">#${esc(id)} · ${esc(status||"—")}${r?.title?" · "+esc(r.title):""}${r?.refs?" · "+r.hits+"/"+r.refs+" "+uiText("matched","reconnues"):""}</div>`;
+  }
   function renderFullFilms(){
     const plan=FI.plan;
-    return `<div class="mv-card mv-films"><fieldset ${FI.busy?"disabled":""}><div class="mv-line mv-scan"><div class="mv-grow"><b>${uiText("Full movies", "Films complets")}</b><div class="mv-muted">${uiText("Find by duration without changing Stash.", "Repérage par durée sans modification de Stash.")}</div></div><label>${uiText("Minimum (min)", "Minimum (min)")} <input data-mi="minutes" type="number" min="1" max="1440" value="${FI.minutes}"></label>
+    return `<div class="mv-card mv-films">${analysisPanel()}<fieldset ${FI.busy?"disabled":""}><div class="mv-line mv-scan"><div class="mv-grow"><b>${uiText("Full movies", "Films complets")}</b><div class="mv-muted">${uiText("Find by duration without changing Stash.", "Repérage par durée sans modification de Stash.")}</div></div><label>${uiText("Minimum (min)", "Minimum (min)")} <input data-mi="minutes" type="number" min="1" max="1440" value="${FI.minutes}"></label>
       <button class="mv-btn mv-pri" data-fi="scan">${FI.rows?uiText("Refresh", "Actualiser"):uiText("Scan library", "Analyser la bibliothèque")}</button></div>
       <p class="mv-muted" role="status">${esc(FI.busy||(typeof FI.status==="function"?FI.status():FI.status))}</p>
       ${FI.rows?`<div class="mv-line" role="group" aria-label="${uiText("Movie status", "État des films")}">${filmTabs()}</div><div class="mv-line"><input data-mi="q" type="search" placeholder="${uiText("Movie title", "Titre du film")}" aria-label="${uiText("Movie title", "Titre du film")}" value="${esc(FI.q)}">
@@ -2944,6 +2969,14 @@
   async function filmAction(d){
     if(FI.busy)return;
     const action=d.fi;
+    if(["queueResume","queuePause","queueStatus"].includes(action)){
+      try{
+        const info=await serverOp("mediaIndexer",{action});
+        if(info?.queue)FI.queue=info.queue;
+        else FI.status=uiText("Queue unavailable","File indisponible");
+      }catch{FI.status=uiText("Queue unavailable","File indisponible")}
+      render();return
+    }
     if(action==="scan"){
       const input=pageEl.querySelector('[data-mi="minutes"]');
       if(!input?.value||!input.reportValidity())return;

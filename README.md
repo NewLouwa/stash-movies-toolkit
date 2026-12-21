@@ -10,6 +10,12 @@ Turn a folder of scenes into a movie you can watch in order. Match files to an e
 
 *Continuous playback requires Movies Toolkit 2.2.0 or later. Check the [release notes](https://github.com/NewLouwa/stash-movies-toolkit/releases) before installing a packaged version. [Ember](https://github.com/NewLouwa/StashEmber) adds the side playlist. Movies Toolkit also works with the standard Stash player.*
 
+## Analysis queue in Full movies
+
+With the optional Movie Splitter queue adapter and a configured batch, scan the library to show the queue. Use **Refresh status** to see progress, **Pause** to stop analysis temporarily and **Start / resume** to continue. Refresh the library to open new plans under **In progress → Resume**.
+
+One film runs at a time. Existing reviews are preserved. The queue pauses during splits, other Stash jobs and high disk pressure. Results are suggestions for review. No clips or markers are created. This integration requires the updated interface and adapter and is not included in the published 2.2.0 package.
+
 ## Install in Stash
 
 You need Python 3 available as `python` **where Stash runs**. No extra Python packages are needed. You can scan files, navigate chapters and play local groups without a provider key.

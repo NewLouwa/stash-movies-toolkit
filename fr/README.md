@@ -8,6 +8,12 @@ Regroupe les scènes d’un film et regarde-les dans l’ordre. Depuis Stash, re
 
 *La lecture enchaînée nécessite Movies Toolkit 2.2.0 ou une version ultérieure. Vérifie les [notes de version](https://github.com/NewLouwa/stash-movies-toolkit/releases) avant d’installer une archive. [Ember](https://github.com/NewLouwa/StashEmber) ajoute la liste latérale. Movies Toolkit fonctionne aussi avec le lecteur standard de Stash.*
 
+## File d’analyse des films complets
+
+Avec l’adaptateur de file Movie Splitter et un lot configuré, clique sur **Analyser la bibliothèque** pour afficher la file. Utilise **Actualiser la file**, **Pause** ou **Démarrer / reprendre**. Actualise la bibliothèque pour ouvrir les nouveaux plans dans **En cours → Reprendre**.
+
+Un seul film est traité à la fois. Les revues existantes sont préservées. La file attend pendant les découpages, les autres tâches Stash et les fortes attentes disque. Les propositions restent à vérifier. Aucun clip ou marqueur n’est créé. Cette intégration nécessite l’interface et l’adaptateur mis à jour. Elle ne figure pas dans le paquet publié 2.2.0.
+
 ## Installation dans Stash
 
 Python 3 doit être accessible avec la commande `python` **dans l’environnement qui exécute Stash**. Aucun paquet Python supplémentaire n’est nécessaire. L’inventaire, les chapitres et la lecture des films locaux fonctionnent sans clé de fournisseur.
