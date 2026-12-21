@@ -417,15 +417,11 @@ def alternate_art(st, record):
     year = re.search(r"\b(?:19|20)\d{2}\b", record.get("dvd_release", ""))
     if not studio or not year or not st.setup().get("key"):
         return None
-    for query in (studio + " " + title, title):
-        hits = st.tpdb("/movies?q=" + urllib.parse.quote(query, safe="") + "&per_page=15") or []
-        matches = [h for h in hits if norm((h.get("site") or {}).get("name")) == norm(studio)
-                   and title_norm(h.get("title")) == title_norm(title)
-                   and (h.get("date") or "").startswith(year[0])
-                   and re.fullmatch(r"[a-z0-9_-]+", h.get("slug") or "")]
-        if matches:
-            return tpdb_movie(matches[0]) if len(matches) == 1 else None
-    return None
+    hits = tpdb_movie_rows(st, title, year[0], studio)
+    matches = [h for h in hits if norm((h.get("site") or {}).get("name")) == norm(studio)
+               and title_norm(h.get("title")) == title_norm(title)
+               and (h.get("date") or "").startswith(year[0])]
+    return tpdb_movie(matches[0]) if len(matches) == 1 else None
 
 
 def cast_preview(st, report):
@@ -876,7 +872,7 @@ def dur_of(s):
     return max([f.get("duration") or 0 for f in (s.get("files") or [])] + [0])
 
 
-def context_score(score, cand, ctx):
+def context_score(score, cand, ctx, capped=True):
     if not score:
         return 0
     s = score
@@ -896,7 +892,8 @@ def context_score(score, cand, ctx):
     if ctx["fileSec"] and cand.get("duration"):
         r = float(ctx["fileSec"]) / cand["duration"]
         s += 0.08 if 0.9 <= r <= 1.1 else (-0.1 if r < 0.6 or r > 1.6 else 0)
-    return max(0, min(1, round(s + 1e-9, 3)))
+    value = max(0, round(s + 1e-9, 3))
+    return min(1, value) if capped else value
 
 
 SURE, SURE_GAP, MAYBE = 0.9, 0.08, 0.55
@@ -1970,6 +1967,49 @@ def tpdb_for(st, cand, links):
     return None
 
 
+def tpdb_movie_rows(st, title, year="", studio=""):
+    """Read up to 100 distinct films, sampling qualified queries before paging."""
+    variants = volume_queries(title)
+    if not variants:
+        return []
+    base = variants[0]
+    studio = " ".join((studio or "").split())
+    if len(studio) > 120 or any(c in studio for c in "/\\"):
+        studio = ""
+    if not re.fullmatch(r"(?:18|19|20)[0-9]{2}", str(year)):
+        year = ""
+    queries = [base]
+    if studio and year:
+        queries.append("%s %s %s" % (studio, base, year))
+    if studio:
+        queries.append("%s %s" % (studio, base))
+    if year:
+        queries.append("%s %s" % (base, year))
+    pending = [(q, 1) for q in dict.fromkeys(queries + variants[1:])]
+    movies, seen = {}, set()
+    for _ in range(10):
+        if not pending:
+            break
+        q, page = pending.pop(0)
+        rows = st.tpdb("/movies?q=%s&per_page=15&page=%d" % (urllib.parse.quote(q, safe=""), page)) or []
+        keys = set()
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("title"):
+                continue
+            slug = lc(row.get("slug") or "")
+            if not re.fullmatch(r"[a-z0-9_-]+", slug):
+                continue
+            keys.add(slug)
+            movies.setdefault(slug, row)
+            if len(movies) == 100:
+                return list(movies.values())
+        signature = (q, frozenset(keys))
+        if keys and len(rows) >= 15 and signature not in seen:
+            seen.add(signature)
+            pending.insert(len(pending) if page == 1 else 0, (q, page + 1))
+    return list(movies.values())
+
+
 def search_site(st, src, title, ctx, notes):
     def find(q):
         if src == "adm":
@@ -1982,7 +2022,9 @@ def search_site(st, src, title, ctx, notes):
             if err:
                 raise RuntimeError(err)
             return [{"src": "ade", "key": "ade:%s" % x["id"], "url": x["url"], "title": x["title"], "cover": x["cover"]} for x in res["items"]]
-        lst = st.tpdb("/movies?q=%s&per_page=15" % urllib.parse.quote(q, safe="")) or []
+        studio = ctx.get("folderStudio") or next(iter(ctx["studios"]), "")
+        year = ctx.get("folderYear") or next(iter(ctx["years"]), "")
+        lst = tpdb_movie_rows(st, q, year, studio)
         out = []
         for x in lst:
             if not x.get("slug"):
@@ -1994,7 +2036,7 @@ def search_site(st, src, title, ctx, notes):
                         "performers": [p.get("name") for p in x.get("performers") or [] if p and p.get("name")]})
         return out
     scored = []
-    for q in volume_queries(title):
+    for q in ([title] if src == "tpdb" else volume_queries(title)):
         try:
             scored.extend(dict(x, score=title_score(title, x["title"])) for x in find(q))
         except Exception as e:
@@ -2003,6 +2045,17 @@ def search_site(st, src, title, ctx, notes):
         scored = [x for x in scored if x["score"] >= MAYBE]
         if any(x["score"] == 1 for x in scored):
             break
+    if src == "tpdb":
+        # Distinguish equally titled films before the three-choice UI limit.
+        # Keep equal capped scores ambiguous for automatic selection.
+        context = dict(ctx, years=[ctx["folderYear"]]) if ctx.get("folderYear") else ctx
+        for x in scored:
+            x["base"] = x["score"]
+            x["score"] = context_score(x["base"], x, context, capped=False)
+        scored.sort(key=lambda x: -x["score"])
+        for x in scored:
+            x["score"] = min(1, x["score"])
+        return decide_match(scored)["choices"]
     top = decide_match(scored)["choices"]
     if src in ("ade", "adm"):
         for x in top:
@@ -2234,6 +2287,9 @@ def name_search(st, cand, title, notes):
                          or (isinstance(st, Stash) and st.find_one("studio", prefix))):
         title = rest
         ctx["studios"].append(prefix)
+    if isinstance(st, Stash):
+        context = evidence_context(st, cand, title)
+        ctx = dict(context, studios=list(dict.fromkeys(ctx["studios"] + context["studios"])))
     sites = (["ade"] if st.ae_ready() else []) + (["tpdb"] if st.setup()["key"] else [])
     if isinstance(st, Stash):
         sites.append("adm")
@@ -2271,7 +2327,6 @@ def name_search(st, cand, title, notes):
     if title_norm(title)["vol"] is not None and len(choices) > 1:
         use = None
     if isinstance(st, Stash):
-        context = evidence_context(st,cand,title)
         if st.setup()["key"]:
             sites.append("tpdb_scene")
             try:
