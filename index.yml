@@ -2,10 +2,10 @@
   {
     "id": "MoviesToolkit",
     "name": "Movies Toolkit",
-    "version": "2.0.0",
-    "path": "MoviesToolkit-815d23aff92f.zip",
-    "date": "2026-12-17 15:04:43",
-    "sha256": "ac43ed70b31a0ff65d94991843e3949e963a43753c7914da015c579322c3c4ff",
+    "version": "2.1.0",
+    "path": "MoviesToolkit-78d367a453f8.zip",
+    "date": "2026-12-21 06:19:11",
+    "sha256": "839f4f5a13952a717a6cf180641dbefe9be63fee20ed93abe3612abeb9085fff",
     "metadata": {
       "description": "Identify films and scenes, compare editions, verify credits and repair groups. English and French."
     }
