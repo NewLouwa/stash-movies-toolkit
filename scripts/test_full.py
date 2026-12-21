@@ -20,7 +20,7 @@ def main(lang):
                 body='<div class="top-nav"><div class="navbar-collapse"><div class="navbar-nav"><a href="/groups"><span>Groupes</span></a></div></div><div class="navbar-buttons"></div></div><div id="app"></div>',
             ),
         )
-        page.goto("http://test.invalid/movies?tab=full")
+        page.goto("http://test.invalid/movies?tab=full&split=5")
         page.evaluate("""()=>{
         const rows=Array.from({length:105},(_,i)=>({id:String(i+1),title:'Film '+i,organized:i%2===0,updated_at:'1',groups:[],tags:[{id:'keep'}],scene_markers:[],custom_fields:{},files:[{basename:'movie.mkv',duration:6500-i}]}));
         rows[0].scene_markers=[{id:'a'}];rows[6].scene_markers=[{id:'b'}];rows[4].scene_markers=[{id:'x'}];
@@ -30,6 +30,7 @@ def main(lang):
         window.fetch=async (url,options)=>{
           const {query,variables:v}=JSON.parse(options.body);
           let data={};
+          if(v.a?.action==="open")window.openedId=v.a.scene;
           if(v.a?.action==='identify')window.confirmed=v.a.scene;
           if(v.a?.action==='refresh')window.refreshRequest=JSON.parse(v.a.request);
           if(v.a?.action==='movies')window.movieRequest=JSON.parse(v.a.request);
@@ -53,6 +54,10 @@ def main(lang):
             return fr if lang=="fr" else en
         page.add_script_tag(path=str(plugin))
         page.evaluate("()=>window.component()")
+
+        page.frame_locator("iframe").locator("h1").wait_for()
+        assert page.evaluate("window.openedId")=="5"
+        page.locator("dialog > button").click()
 
         def click(a):
             page.locator('[data-fi="' + a + '"]').first.click()

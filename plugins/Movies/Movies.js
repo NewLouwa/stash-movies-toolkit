@@ -5033,6 +5033,7 @@
     }
   }
 
+  let openingReviewLink = false;
   function mountPage(el) {
     injectStyles();
     pageEl = el;
@@ -5072,7 +5073,13 @@
     if(!q&&S.tab==="full"){
       render();
       readSetup().then(st=>{S.setup=st;render();}).catch(()=>{});
-      checkServer(); return;
+      checkServer();
+      const id=new URLSearchParams(location.search).get("split");
+      if(id && /^[1-9][0-9]{0,15}$/.test(id) && !openingReviewLink){
+        openingReviewLink=true;
+        filmReview(id).catch(e=>showToast(e.message,"error")).finally(()=>{openingReviewLink=false});
+      }
+      return;
     }
     // back after a while: show what was read, and read again
     if (S.cands) { render(); if (Date.now() - S.readAt > 10 * 60000 && !runActive()) loadAll(); } else loadAll();
