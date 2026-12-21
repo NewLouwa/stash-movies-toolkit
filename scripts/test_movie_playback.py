@@ -39,6 +39,26 @@ def main():
           });
         }""")
         page.add_script_tag(path=str(source))
+        # Stash can assign a full movie an individual scene number. No catalog required.
+        page.evaluate("""()=>{
+          const orig=window.fetch;
+          const scene={id:"42",title:"Orbite - Scene 10",files:[{duration:7748,basename:"Orbite.mp4"}],
+            groups:[{group:{id:"8"},scene_index:10}]};
+          history.replaceState(null,"","/groups/8");
+          window.fetch=async(u,o)=>{
+            const a=JSON.parse(o.body).variables?.a;
+            if(!location.pathname.endsWith("/groups/8"))return orig(u,o);
+            const info={titles:[{source:"Fichier",title:scene.title}],duration:7748,identity:"demo",sets:[]};
+            const data=a?{runPluginOperation:a.mode==="ping"?{ok:true,splitter:true}:info}:
+              {findGroup:{id:"8",name:"Orbite",scenes:[scene],urls:[]}};
+            return {ok:true,json:async()=>({data})}
+          };
+        }""")
+        page.locator('.mv-strip [data-split-file="42"]').click()
+        assert page.input_value("dialog [data-name]") == "Orbite"
+        assert page.input_value("dialog [data-source]") == "manual"
+        page.click("dialog [data-cancel]")
+        page.evaluate("history.replaceState(null,'','/groups/7')")
         page.evaluate("command('start')")
         page.wait_for_function("queue()?.ids.join(',')==='3,4,8'")
         assert page.evaluate("queue().items.map(i=>i.index)") == [1, 2, 3]

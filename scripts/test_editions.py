@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 root = Path(__file__).resolve().parents[1]
 backend = runpy.run_path(str(root / "plugins/Movies/Movies.py"))
 js = (root / "plugins/Movies/Movies.js").read_text(encoding="utf8").replace(
-    "if(hasPage)setTimeout(filmNav,0);", "window.demo={S,render,jobFor,groupCand};")
+    "if(hasPage)setTimeout(filmNav,0);", "window.demo={S,render,jobFor,groupCand,matches};")
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="msedge", headless=True)
     page = browser.new_page()
@@ -129,6 +129,40 @@ with sync_playwright() as pw:
     assert page.evaluate("window.proofAction")=="preview"
     page.set_viewport_size({"width":1280,"height":920})
     assert page.locator(".mv-proofpair").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    # A numbered long file must stay accessible without a TPDB scene list.
+    page.evaluate("""()=>{
+      const {S,render,matches}=demo;
+      const g=S.groups[0];
+      Object.assign(g,{date:"2005-09-26",studio:{id:"1",name:"Beta"},duration:7400,
+        scenes:[{id:"42",title:"Orbite - Scene 10",files:[{duration:7748,basename:"Orbite.mp4"}],
+        groups:[{group:{id:g.id},scene_index:10}],performers:[],stash_ids:[],urls:[]}]});
+      matches.set(g.id,{data:{rows:[],full:[],unplaced:[],message:"No list"}});
+      S.server.splitter=true;
+      window.fetch=async(u,o)=>{
+        const a=JSON.parse(o.body).variables.a;
+        const info={titles:[{title:"Orbite - Scene 10",source:"Fichier"}],duration:7748,
+          sets:[{source:"Chapitres intégrés",rows:Array(67).fill({})}],identity:"sample"};
+        window.actions??=[];window.actions.push([a.action,a.scene]);
+        return {ok:true,json:async()=>({data:{runPluginOperation:info}})};
+      };
+      render()
+    }""")
+    page.set_viewport_size({"width":390,"height":844})
+    assert split.count()==1 and split.get_attribute("data-split-file")=="42"
+    assert "Position dans le groupe 10" in page.inner_text(".mv-split-start")
+    assert page.locator(".mv-film-actions").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+    split.click()
+    assert page.input_value("dialog [data-name]")=="Orbite"
+    assert page.input_value("dialog [data-year]")=="2005"
+    assert page.input_value("dialog [data-studio]")=="Beta"
+    assert "67 segments" in page.inner_text("dialog select[data-source]")
+    assert page.is_enabled("dialog [data-open]")
+    page.click("[data-cancel]")
+    assert page.evaluate("window.actions")==[["inspect","42"]]
+    page.evaluate("demo.S.groups[0].urls=[];demo.render()")
+    assert split.count()==1
+    page.evaluate("demo.S.groups[0].scenes[0].files[0].duration=750;demo.render()")
+    assert split.count()==0
     assert not errors, errors
     browser.close()
     print("OK: search, comparison, protected fields, job, art, studio ID, invalid fields, mobile, reset")

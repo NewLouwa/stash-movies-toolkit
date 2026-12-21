@@ -2640,6 +2640,28 @@
     }
     FI.selected.clear();FI.status=done.length+uiText(" updates verified.", " mise(s) à jour vérifiée(s).");
   }
+  // A group position is not proof that a long file is a single scene.
+  function splitSources(g) {
+    const data=matches.get(String(g.id))?.data;
+    const known=[...(data?.full||[]),...(data?.unplaced||[])];
+    return (g.scenes||[]).filter(s=>s.files?.length===1 && (durOf(s)>=FULL_SEC ||
+      data?.full?.some(f=>String(f.id)===String(s.id)) ||
+      (g.scenes.length===1 && g.duration>0 && durOf(s)>=3600 && Math.abs(durOf(s)-g.duration)<=g.duration*.1)
+    )).map(s=>({s,slot:s.groups?.find(x=>String(x.group.id)===String(g.id))?.scene_index,
+      ticket:known.find(f=>String(f.id)===String(s.id))?.catalogTicket||""}));
+  }
+  function splitButton(g,file){
+    return `<button type="button" class="mv-btn mv-pri" data-split-file="${esc(file.s.id)}" data-split-title="${esc(g.name||"")}" data-split-year="${esc(String(g.date||"").slice(0,4))}" data-split-studio="${esc(g.studio?.name||"")}" data-catalog-ticket="${esc(file.ticket)}" aria-label="${uiText("Split movie","Découper le film")} · #${esc(file.s.id)}">${uiText("Split movie","Découper le film")}</button>`;
+  }
+  function splitPanel(g,enabled,header=false){
+    const files=splitSources(g);
+    if(!enabled||!files.length)return "";
+    return `<section class="mv-match mv-split-start"><b>Movie Splitter</b>
+      ${files.map(file=>`<div class="mv-line"><a href="/scenes/${esc(file.s.id)}" target="_blank" rel="noopener">${uiText("Source file", "Fichier source")} #${esc(file.s.id)}</a> · ${fmtTime(Math.round(durOf(file.s)))}
+        ${file.slot>0?`<span>${uiText("Group position", "Position dans le groupe")} ${esc(file.slot)} · ${uiText("Check whether this is the full movie.", "Vérifie s’il s’agit du film complet.")}</span>`:""}
+        ${header&&files.length===1?"":`<span class="mv-grow"></span>${splitButton(g,file)}`}</div>`).join("")}
+      <div class="mv-note">${uiText("Review the cuts before exporting. You can enter start times even without a TPDB scene list.", "Vérifie le découpage avant l’export. Tu peux saisir les débuts des scènes même sans liste TPDB.")}</div></section>`;
+  }
   let openingSplit=false;
   async function openGroupSplit(button){
     if(openingSplit || FI.busy)return;
@@ -2649,13 +2671,13 @@
     button.disabled=true;
     button.textContent=uiText("Opening…","Ouverture…");
     try{
-      const result=await prepareFilm(id,true,button.dataset.catalogTicket);
+      const result=await prepareFilm(id,true,button.dataset.catalogTicket,button.dataset);
       if(result==="identified")showToast(uiText("Movie identified. Reopen to continue.","Film identifié. Rouvre le découpage pour continuer."));
       else if(result)await filmReview(id);
     }catch(e){showToast(e.message,"error")}
     finally{openingSplit=false;button.disabled=false;button.textContent=text}
   }
-  async function prepareFilm(id,resume=false,catalogTicket){
+  async function prepareFilm(id,resume=false,catalogTicket,group={}){
     const info=await serverOp("mediaIndexer",{action:"inspect",scene:id,...(catalogTicket?{request:JSON.stringify({catalogTicket})}:{})});
     if(resume&&info?.review)return true;
     if(!info?.titles?.length)throw Error(uiText("File inaccessible or multiple files attached.", "Fichier inaccessible ou plusieurs fichiers associés."));
@@ -2721,7 +2743,10 @@
     function reset(){
       chosenFilm=null;saveFilm.hidden=true;tracks.replaceChildren();catalog=null;choices=[];alert.textContent=live.textContent=find("[data-notes]").textContent=find("[data-summary]").textContent="";
       source.replaceChildren();
-      info.sets.forEach((s,i)=>source.add(new Option(s.source+" · "+s.rows.length+" segments",i)));
+      info.sets.forEach((s,i)=>{
+        const label=s.source==="Chapitres intégrés"?uiText("Embedded chapters","Chapitres intégrés"):s.source;
+        source.add(new Option(label+" · "+s.rows.length+" segments",i));
+      });
       source.add(new Option(uiText("Enter manually", "Saisie manuelle"),"manual"));cuts.value="";update()
     }
     function update(){
@@ -2739,6 +2764,7 @@
       cuts.hidden=!manual||pending;cuts.style.display=manual&&!pending?"block":"none";
       source.parentElement.hidden=pending;find("[data-hint]").hidden=pending;
       let hint=manual?uiText("One start per line (HH:MM:SS or seconds), optionally followed by a title.", "Un début par ligne (HH:MM:SS ou secondes), suivi du titre facultatif."):estimated?uiText("Estimated by adding durations from 00:00:00. Check transitions and bonus placement in the player.", "Horaires estimés par cumul depuis 00:00:00. Vérifie les transitions et la place des bonus dans le lecteur."):uiText("Local timestamps will be kept.", "Les repères locaux seront conservés.");
+      if(set?.source==="Chapitres intégrés")hint=uiText("Chapter boundaries are starting points, not confirmed scenes. Review them in the player before export.", "Les chapitres ne correspondent pas forcément aux scènes. Vérifie les limites dans le lecteur avant l’export.");
       if(estimated&&items.some(o=>!o.duration))hint=uiText("Missing duration. Choose local timestamps or enter start times.", "Durée manquante. Choisis des repères locaux ou renseigne les débuts.");
       if(estimated&&gap< -1)hint=uiText("These durations exceed the file length. Check the edition or variants.", "Ces durées dépassent le fichier. Vérifie l’édition ou les variantes.");
       if(unresolved)hint=uiText("Select the variants to continue.", "Sélectionne les variantes avant de continuer.");
@@ -2839,8 +2865,8 @@
       }catch{if(epoch===version)infoBox.textContent=uiText("Search unavailable. Correct the title or use local timestamps.", "Recherche indisponible. Corrige le titre ou utilise les repères locaux.")}
       finally{if(epoch===version){pending=false;update()}}
     }
-    name.value=clean(review?.film||info.titles[0].title);
-    year.value=(info.date||"").slice(0,4);studio.value=info.studio||"";
+    name.value=clean(review?.film||group.splitTitle||info.titles[0].title);
+    year.value=group.splitYear||(info.date||"").slice(0,4);studio.value=group.splitStudio||info.studio||"";
     const invalidate=()=>{version++;pending=false;resolved=false;films.replaceChildren();find("[data-info]").textContent=byURL?uiText("Paste the direct movie link, then search.", "Colle le lien direct du film, puis recherche sa fiche."):uiText("Search again with these criteria.", "Relance la recherche avec ces critères.");reset()};
     function mode(link){
       if(byURL===link)return;
@@ -4184,17 +4210,20 @@
   }
   function groupRow(g) {
     const gp = gaps(g), open = S.gopen === g.id;
+    const files=splitSources(g), single=files.length===1 && g.scenes.length===1;
+    const split=S.server?.splitter && files.length===1;
     const total = (g.scenes || []).reduce((a, s) => a + durOf(s), 0);
     const r = S.look.get(`g:${g.id}`);
     const on = S.gsel.has(g.id);
     return `<div class="mv-card mv-grp">
-      <div class="mv-crow" data-gopen="${esc(g.id)}">
+      <div class="mv-crow mv-film-actions" data-gopen="${esc(g.id)}">
         <button class="mv-box" data-gsel="${esc(g.id)}" aria-label="${on ? uiText("Unselect", "Désélectionner") : uiText("Select", "Sélectionner")}">${on ? ic("check") : ""}</button>
         <div class="mv-cov">${hasCover(g.front_image_path) ? `<img src="${esc(g.front_image_path)}" alt="" loading="lazy">` : ic("film")}</div>
         <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(g.name)}</b>${gp.length ? "" : `<span class="mv-st" style="--c:var(--gr)">${uiText("Complete", "Complet")}</span>`}</div>
-          <div class="mv-csub">${plural((g.scenes || []).length, "scene")}${total ? ` · ${fmtLong(total)}` : ""}${g.date ? ` · ${esc(String(g.date).slice(0, 4))}` : ""}
+          <div class="mv-csub">${single?uiText("1 long file","1 fichier long"):plural((g.scenes || []).length, "scene")}${total ? ` · ${fmtLong(total)}` : ""}${g.date ? ` · ${esc(String(g.date).slice(0, 4))}` : ""}
             ${gp.length ? `<span class="mv-muted">${uiText("· Missing ·", "· Manque ·")} ${esc(gp.map(k=>({cover:uiText("front cover","recto"),director:uiText("director", "réalisation"),length:uiText("duration", "durée")}[k]||k)).join(", "))}</span>` : ""}</div></div>
-        ${movieItems(g).length ? `<button class="mv-btn mv-pri" data-movie-play="${esc(g.id)}">${ic("play")} ${uiText("Play movie","Lire le film")}</button>` : ""}
+        ${split?splitButton(g,files[0]):""}
+        ${movieItems(g).length ? `<button class="mv-btn${split?"":" mv-pri"}" data-movie-play="${esc(g.id)}">${ic("play")} ${uiText("Play movie","Lire le film")}</button>` : ""}
         <span class="mv-more2">${open ? uiText("Close", "Fermer") : uiText("Details", "Détails")}</span>
         <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? uiText("Close", "Fermer") : uiText("Details for", "Détails de")} ${esc(g.name)}">${ic("chev")}</button></div>
       ${open ? groupDetail(g, r) : ""}</div>`;
@@ -4214,6 +4243,7 @@
     const rows = (g.scenes || []).map((s) => ({ s, idx: ((s.groups || []).find((x) => String(x.group.id) === g.id) || {}).scene_index }))
       .sort((a, b) => (a.idx ?? 999) - (b.idx ?? 999));
     return `<div class="mv-cbody">
+      ${splitPanel(g,S.server?.splitter,true)}
       ${matchPanel(g)}
       ${rows.length && rows.length<=100?reviewPanel(c,{},rows.map(({s})=>({id:String(s.id)})),new Map(rows.map(({s,idx})=>[String(s.id),idx]))):""}
       ${found || `<div class="mv-line">${canLook(g) ? `<button class="mv-btn" data-glook="${esc(g.id)}">${ic("search")} ${uiText("Find metadata", "Rechercher les métadonnées")}</button>` : ""}
@@ -4546,7 +4576,7 @@
     const cards=(data?.rows||[]).map(r=>{
       const from=(r.fromSlots||[]).map(x=>"nº "+x).join(", ")||uiText("unidentified", "non identifié");
       const photo=/^https:\/\//i.test(r.image||"")?r.image:"";
-      return `<article class="mv-proofrow"><div class="mv-line"><b>${uiText("Local scene", "Scène locale")} ${r.slot??"–"} · ${labels[r.state]}</b>
+      return `<article class="mv-proofrow"><div class="mv-line"><b>${uiText("Group position", "Position dans le groupe")} ${r.slot??"–"} · ${labels[r.state]}</b>
         <span class="mv-grow"></span>${esc((r.proof||[]).map(x=>x==="phash"?"pHash":"OSHash").join(" + "))}</div>
         <div class="mv-proofpair"><div>${image("/scene/"+r.id+"/screenshot",uiText("Stash preview", "Aperçu Stash"))}
           <b><a href="/scenes/${esc(r.id)}" target="_blank" rel="noopener">Stash #${esc(r.id)}</a> · ${duration(r.duration)}</b>
@@ -4593,7 +4623,7 @@
       if(data.rows.some(r=>r.bonus || r.conflict)) body+=`<p class="mv-note">${uiText("Bonus or conflict detected. Check catalog order and durations before linking.", "Bonus ou conflit détecté. Vérifie l’ordre du catalogue et les durées avant toute association.")}</p>`;
       for(const f of [...data.full,...data.unplaced]) {
         const candidate=data.full.includes(f)||f.seconds>=FULL_SEC;
-        const split=candidate&&S.server?.splitter?`<button type="button" class="mv-btn mv-pri mv-sm" data-split-file="${esc(f.id)}" data-catalog-ticket="${esc(f.catalogTicket||"")}" ${state.busy?"disabled":""}>${uiText("Open Movie Splitter","Ouvrir le découpage")}</button>`:"";
+        const split=candidate&&S.server?.splitter&&!(g.scenes||[]).some(s=>String(s.id)===String(f.id))?`<button type="button" class="mv-btn mv-pri mv-sm" data-split-file="${esc(f.id)}" data-catalog-ticket="${esc(f.catalogTicket||"")}" ${state.busy?"disabled":""}>${uiText("Split movie","Découper le film")}</button>`:"";
         body+=`<div class="mv-note mv-line"><span>${link(f.id)} · ${time(f.seconds)} · ${data.full.includes(f)?uiText("Possible full movie", "Film complet possible"):f.seconds>=FULL_SEC?uiText("Long file to check", "Fichier long à vérifier"):uiText("Check position", "Position à vérifier")} ${uiText("· not counted", "· hors décompte")}</span>${split}</div>`;
       }
       body+=data.rows.map(r=>{
@@ -4606,7 +4636,7 @@
         return `<div class="mv-matchrow"><div class="mv-line"><b>${r.number}. ${esc((r.bonus?uiText("Possible extra · ", "Bonus probable · "):"")+(r.title||uiText("Untitled", "Sans titre")))}</b> · ${time(r.seconds)} <span class="mv-grow"></span><strong>${status}</strong></div>${hits}
           ${r.occupied.length&&!r.linked?uiText("Already at this position · ", "Déjà à cette position · ")+r.occupied.map(link).join(", "):""}</div>`;
       }).join("");
-    } else if(data && !data.message) body=`<p>${uiText("TPDB provides no scene list for this edition.", "TPDB ne fournit pas de liste de scènes pour cette édition.")}</p>`;
+    } else if(data && !data.message && !state.note) body=`<p>${uiText("TPDB provides no scene list for this edition.", "TPDB ne fournit pas de liste de scènes pour cette édition.")}</p>`;
     return `<section class="mv-match"><div class="mv-line"><b>${uiText("Movie scenes", "Scènes du film")}</b><span class="mv-grow"></span>
       <button class="mv-btn mv-sm" data-match="${esc(id)}" ${state.busy?"disabled":""}>${state.busy?uiText("Checking…", "Vérification…"):data?uiText("Refresh", "Actualiser"):uiText("Search Stash", "Rechercher dans Stash")}</button></div>
       <div role="status">${esc([state.note,data?.message].filter(Boolean).join(" "))}</div>${links.length===1?proofPanel(id):""}${body}</section>`;
@@ -4644,7 +4674,7 @@
       unknown:uiText("Movie link unknown. TPDB has insufficient data.", "Lien film inconnu. TPDB ne fournit pas assez d’informations."),error:uiText("TPDB unavailable. Check again later.", "TPDB indisponible. Vérification à reprendre.")};
     const films=(info?.films||[]).map(f=>esc(f.name)+" · "+(f.count?f.count+uiText(" scene(s) in catalog", " scène(s) au catalogue"):uiText("unknown scene count", "nombre de scènes inconnu"))+
       (f.number?uiText(" · local scene # ", " · scène locale nº ")+f.number:uiText(" · confirm position", " · position à confirmer"))).join("<br>");
-    return `<div class="mv-note" role="status">${uiText("1 local scene ·", "1 scène locale ·")} `+
+    return `<div class="mv-note" role="status">${uiText("1 local record ·", "1 fiche locale ·")} `+
       auditButton("catalog",sid,uiText("Check related movies on TPDB", "Vérifier les films associés sur TPDB"))+
       (info?"<br>"+(films||explanation[info.state]||explanation.unknown):"")+"</div>";
   }
@@ -4654,7 +4684,7 @@
     const links = (g.urls || []).filter(u => /^https?:\/\//i.test(u)).map(u =>
       '<a class="mv-link" rel="noopener noreferrer" target="_blank" href="' + esc(u) + '">' + esc(u) + '</a>');
     return '<div class="mv-cbody" style="overflow-wrap:anywhere">' +
-      (links.length ? links.join("<br>") : uiText("No catalog link", "Aucun lien de catalogue")) + matchPanel(g) + catalogPanel(g) +
+      (links.length ? links.join("<br>") : uiText("No catalog link", "Aucun lien de catalogue")) + splitPanel(g,S.server?.splitter) + matchPanel(g) + catalogPanel(g) +
       '<div class="mv-line">' + auditButton("edit",g.id,uiText("Edit details", "Corriger la fiche")) + auditButton("lookup",g.id,uiText("Metadata and order", "Métadonnées et ordre")) +
       (row.issues.length?auditButton(row.verified?"reopen":"verify",g.id,row.verified?uiText("Reopen identification", "Réouvrir l’identification"):uiText("Confirm identification", "Valider cette identification")):"") + '</div>' +
       (row.issues.length?`<div class="mv-muted">${uiText("Confirmation is saved in this browser only. Changed evidence triggers another review.", "Validation dans ce navigateur uniquement. Un changement des indices réactive la vérification.")}</div>`:"") +
@@ -5376,14 +5406,21 @@
       const all = movie && movie.scenes.length;
       const el = document.createElement("div");
       el.className = "mv-strip";
-      el.innerHTML = `<div class="mv-sline"><b>${all && all >= rows.length ? `${fmtN(rows.length)} of ${fmtN(all)} scenes` : plural(rows.length, "scene")}</b>
+      const sources=splitSources(g);
+      const canSplit=sources.length && (S.server?.splitter ?? (await serverOp("ping",{}).catch(()=>null))?.splitter);
+      if(!onGroupPage(location.pathname,m[1]))return;
+      el.innerHTML = `<div class="mv-sline"><b>${sources.length===1&&rows.length===1?uiText("1 long file","1 fichier long"):all && all >= rows.length ? `${fmtN(rows.length)} of ${fmtN(all)} scenes` : plural(rows.length, "scene")}</b>
         ${total ? `<span>${fmtLong(total)}${movie && movie.duration ? ` of ${fmtLong(movie.duration)}` : ""}</span>` : ""}
         <span class="mv-grow"></span>
+        ${canSplit && sources.length===1 ? splitButton(g,sources[0]) : ""}
         ${rows.length ? `<button class="mv-btn mv-pri" data-a="playall">${ic("play")} ${uiText("Play movie", "Lire le film")}</button>` : ""}
         <a class="mv-btn" href="${PAGE_PATH}?g=${esc(g.id)}" data-a="manage">${ic("film")} ${uiText("Edit in Movies Toolkit", "Modifier dans Movies Toolkit")}</a></div>
         ${all ? `<div class="mv-bar">${movie.scenes.map((x, i) => `<i class="${[...order.values()].includes(i + 1) ? "on" : ""}" style="flex:${x.duration || 1}" title="Scene ${i + 1}${x.performers.length ? `: ${esc(x.performers.join(", "))}` : ""}"></i>`).join("")}</div>` : ""}
         ${miss.length ? `<div class="mv-muted">${uiText("Missing:", "Manque :")} ${miss.map((x) => `${uiText("Scene", "Scène")} ${x.n}${x.performers.length ? ` (${esc(x.performers.slice(0, 3).join(", "))})` : ""}`).join(", ")}</div>` : ""}`;
+      if(canSplit && sources.length>1)el.insertAdjacentHTML("beforeend",splitPanel(g,true));
       el.addEventListener("click", (ev) => {
+        const split=ev.target.closest("[data-split-file]");
+        if(split){ev.preventDefault();openGroupSplit(split);return}
         const b = ev.target.closest("[data-a]");
         if (!b) return;
         if (b.dataset.a === "playall") startQueue(g);
@@ -6837,6 +6874,10 @@ a.mv-btn, a.mv-sname { text-decoration: none; }
 .mv-cand.off .mv-crow { opacity: .5; }
 .mv-crow, .mv-crow2 { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 .mv-crow2 { cursor: default; }
+.mv-film-actions, .mv-split-start .mv-line { flex-wrap:wrap; }
+.mv-film-actions .mv-cmain { flex:1 1 150px; }
+.mv-split-start .mv-line { margin:6px 0; }
+.mv-split-start { border-left:3px solid var(--hi); }
 .mv-box { width: 20px; height: 20px; flex: none; border-radius: 6px; background: var(--bg2); border: 1px solid var(--sx-deep); border-bottom-color: var(--ui2);
   display: inline-flex; align-items: center; justify-content: center; color: var(--acc); cursor: pointer; padding: 0; }
 .mv-box .mv-ic { width: 13px; height: 13px; stroke-width: 2.2; }
