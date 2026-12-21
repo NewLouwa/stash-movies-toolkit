@@ -6,6 +6,12 @@ English · [Français](fr/README.md)
 
 Open **Movies Toolkit** in the top bar or visit `/movies?tab=full`. The header lets you switch between English (default) and French. The browser saves the preference for this site. The native Stash library remains available at `/groups`.
 
+## Split a movie
+
+Choose **Split movie** on the movie group. Enter a title, year and studio, or paste the movie URL, TPDB ID or slug. Select an edition after checking the score and the runtime difference. A title match alone does not confirm the edition.
+
+When the catalog has no linked scenes, Movie Splitter searches for individual credits. Tick only the candidates you recognize. **Check in player** opens a draft. Review boundaries before export. Film tags and scene tags stay separate. The optional Movie Splitter service is required for this workflow.
+
 ## Install and update
 
 1. Open **Settings → Plugins** and check your sources. If **Stash-Plugins** is listed, skip to step 2. Otherwise add it once with local folder `stash-plugins` and this URL.

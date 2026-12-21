@@ -8,6 +8,12 @@ Regroupe les scènes d’un film et regarde-les dans l’ordre. Depuis Stash, re
 
 *La lecture enchaînée nécessite Movies Toolkit 2.2.0 ou une version ultérieure. Vérifie les [notes de version](https://github.com/NewLouwa/stash-movies-toolkit/releases) avant d’installer une archive. [Ember](https://github.com/NewLouwa/StashEmber) ajoute la liste latérale. Movies Toolkit fonctionne aussi avec le lecteur standard de Stash.*
 
+## Découper un film
+
+Dans le groupe, ouvre le découpage du film. Indique le titre, l’année et le studio ou colle l’URL, l’identifiant TPDB ou le slug du film. Compare le score et l’écart de durée avant de choisir l’édition. Un titre identique ne suffit pas à confirmer l’édition.
+
+Quand le catalogue ne fournit aucune scène liée, Movie Splitter recherche les fiches individuelles. Coche uniquement les propositions que tu reconnais. **Vérifier dans le lecteur** ouvre un brouillon. Vérifie les limites avant l’export. Les tags du film et ceux des scènes restent séparés. Ce parcours nécessite le service facultatif Movie Splitter.
+
 ## File d’analyse des films complets
 
 Avec l’adaptateur de file Movie Splitter et un lot configuré, clique sur **Analyser la bibliothèque** pour afficher la file. Utilise **Actualiser la file**, **Pause** ou **Démarrer / reprendre**. Actualise la bibliothèque pour ouvrir les nouveaux plans dans **En cours → Reprendre**.

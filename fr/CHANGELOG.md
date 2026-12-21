@@ -1,5 +1,11 @@
 [English](../CHANGELOG.md) · [Accueil](README.md)
 
+## 2.3.0
+
+Dans le groupe, ouvre le découpage du film. Indique le titre, l’année et le studio ou colle l’URL, l’identifiant TPDB ou le slug du film. Compare le score et l’écart de durée avant de choisir l’édition. Un titre identique ne suffit pas à confirmer l’édition.
+
+Quand le catalogue ne fournit aucune scène liée, Movie Splitter recherche les fiches individuelles. Coche uniquement les propositions que tu reconnais. **Vérifier dans le lecteur** ouvre un brouillon. Vérifie les limites avant l’export. Les tags du film et ceux des scènes restent séparés. Ce parcours nécessite le service facultatif Movie Splitter.
+
 ## 2.2.0
 
 - Lance la lecture depuis un film ou depuis Compléter. Les scènes numérotées s’enchaînent dans l’ordre et les originaux sans numéro restent hors de la liste.

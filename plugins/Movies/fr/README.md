@@ -6,6 +6,12 @@
 
 Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.
 
+## Découper un film
+
+Dans le groupe, ouvre le découpage du film. Indique le titre, l’année et le studio ou colle l’URL, l’identifiant TPDB ou le slug du film. Compare le score et l’écart de durée avant de choisir l’édition. Un titre identique ne suffit pas à confirmer l’édition.
+
+Quand le catalogue ne fournit aucune scène liée, Movie Splitter recherche les fiches individuelles. Coche uniquement les propositions que tu reconnais. **Vérifier dans le lecteur** ouvre un brouillon. Vérifie les limites avant l’export. Les tags du film et ceux des scènes restent séparés. Ce parcours nécessite le service facultatif Movie Splitter.
+
 ## Installation et mise à jour
 
 1. Dans **Paramètres → Plugins**, ouvre les sources. Si **Stash-Plugins** est déjà présente, passe à l’étape 2. Sinon, ajoute-la une seule fois avec le dossier local `stash-plugins` et cette adresse.

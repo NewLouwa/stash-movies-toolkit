@@ -2,6 +2,12 @@
 
 # Release notes
 
+## 2.3.0
+
+Choose **Split movie** on the movie group. Enter a title, year and studio, or paste the movie URL, TPDB ID or slug. Select an edition after checking the score and the runtime difference. A title match alone does not confirm the edition.
+
+When the catalog has no linked scenes, Movie Splitter searches for individual credits. Tick only the candidates you recognize. **Check in player** opens a draft. Review boundaries before export. Film tags and scene tags stay separate. The optional Movie Splitter service is required for this workflow.
+
 ## 2.2.0
 
 - Start playback from a movie or the Complete tab. Numbered scenes play in order and unnumbered originals stay out of the queue.

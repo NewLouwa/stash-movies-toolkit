@@ -10,6 +10,12 @@ Turn a folder of scenes into a movie you can watch in order. Match files to an e
 
 *Continuous playback requires Movies Toolkit 2.2.0 or later. Check the [release notes](https://github.com/NewLouwa/stash-movies-toolkit/releases) before installing a packaged version. [Ember](https://github.com/NewLouwa/StashEmber) adds the side playlist. Movies Toolkit also works with the standard Stash player.*
 
+## Split a movie
+
+Choose **Split movie** on the movie group. Enter a title, year and studio, or paste the movie URL, TPDB ID or slug. Select an edition after checking the score and the runtime difference. A title match alone does not confirm the edition.
+
+When the catalog has no linked scenes, Movie Splitter searches for individual credits. Tick only the candidates you recognize. **Check in player** opens a draft. Review boundaries before export. Film tags and scene tags stay separate. The optional Movie Splitter service is required for this workflow.
+
 ## Analysis queue in Full movies
 
 With the optional Movie Splitter queue adapter and a configured batch, scan the library to show the queue. Use **Refresh status** to see progress, **Pause** to stop analysis temporarily and **Start / resume** to continue. Refresh the library to open new plans under **In progress → Resume**.
