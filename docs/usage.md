@@ -85,3 +85,9 @@ Open **Complete → All** or expand a group in **Audit**. The group needs a sing
 Compare local and catalog thumbnails, durations and cast. A bonus can shift the catalog numbering. File order stays unchanged. **Fix TPDB links** applies to entries marked **Needs correction**. Each requires one file, a unique match, both pHash and OSHash and a duration within two seconds of each published fingerprint. The check compares fingerprints on the server.
 
 Confirmation replaces affected TPDB scene URLs and IDs only. Titles, cast, images, other links, memberships and files stay intact. Changes since preview can invalidate the operation. Updates are individual. If interrupted, check **History** to undo the batch or run another preview to find remaining differences.
+
+## Play movie
+
+Open a group or the Complete list and choose **Play movie**. Positive scene numbers determine playback order. Unnumbered files and scene zero are skipped when numbered scenes exist, so a retained original does not play twice. If no file is numbered, playback follows ascending scene IDs. Check the order first.
+
+Use Previous, Next or Leave movie mode in this tab. The last scene ends the queue. With a compatible Ember playlist, choose a scene directly from the player sidebar. If the browser blocks automatic playback, press Play on the native player.

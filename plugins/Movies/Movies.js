@@ -4161,6 +4161,7 @@
         <div class="mv-cmain"><div class="mv-ctitle"><b>${esc(g.name)}</b>${gp.length ? "" : `<span class="mv-st" style="--c:var(--gr)">${uiText("Complete", "Complet")}</span>`}</div>
           <div class="mv-csub">${plural((g.scenes || []).length, "scene")}${total ? ` · ${fmtLong(total)}` : ""}${g.date ? ` · ${esc(String(g.date).slice(0, 4))}` : ""}
             ${gp.length ? `<span class="mv-muted">${uiText("· Missing ·", "· Manque ·")} ${esc(gp.map(k=>({cover:uiText("front cover","recto"),director:uiText("director", "réalisation"),length:uiText("duration", "durée")}[k]||k)).join(", "))}</span>` : ""}</div></div>
+        ${movieItems(g).length ? `<button class="mv-btn mv-pri" data-movie-play="${esc(g.id)}">${ic("play")} ${uiText("Play movie","Lire le film")}</button>` : ""}
         <span class="mv-more2">${open ? uiText("Close", "Fermer") : uiText("Details", "Détails")}</span>
         <button class="mv-tx${open ? " open" : ""}" aria-expanded="${open ? "true" : "false"}" aria-label="${open ? uiText("Close", "Fermer") : uiText("Details for", "Détails de")} ${esc(g.name)}">${ic("chev")}</button></div>
       ${open ? groupDetail(g, r) : ""}</div>`;
@@ -4768,6 +4769,8 @@
 
   let armTimer = 0;
   function onClick(ev) {
+    const playMovie=ev.target.closest?.("[data-movie-play]");
+    if(playMovie){ev.preventDefault();loadMovieQueue(playMovie.dataset.moviePlay);return;}
     const proofButton=ev.target.closest?.("[data-proof]");
     if(proofButton){ev.preventDefault();checkProof(proofButton.dataset);return;}
     const matchButton=ev.target.closest?.("[data-match]");
@@ -5343,14 +5346,14 @@
       el.innerHTML = `<div class="mv-sline"><b>${all && all >= rows.length ? `${fmtN(rows.length)} of ${fmtN(all)} scenes` : plural(rows.length, "scene")}</b>
         ${total ? `<span>${fmtLong(total)}${movie && movie.duration ? ` of ${fmtLong(movie.duration)}` : ""}</span>` : ""}
         <span class="mv-grow"></span>
-        ${rows.length ? `<button class="mv-btn mv-pri" data-a="playall">${ic("play")} ${uiText("Play all", "Tout lire")}</button>` : ""}
+        ${rows.length ? `<button class="mv-btn mv-pri" data-a="playall">${ic("play")} ${uiText("Play movie", "Lire le film")}</button>` : ""}
         <a class="mv-btn" href="${PAGE_PATH}?g=${esc(g.id)}" data-a="manage">${ic("film")} ${uiText("Edit in Movies Toolkit", "Modifier dans Movies Toolkit")}</a></div>
         ${all ? `<div class="mv-bar">${movie.scenes.map((x, i) => `<i class="${[...order.values()].includes(i + 1) ? "on" : ""}" style="flex:${x.duration || 1}" title="Scene ${i + 1}${x.performers.length ? `: ${esc(x.performers.join(", "))}` : ""}"></i>`).join("")}</div>` : ""}
         ${miss.length ? `<div class="mv-muted">${uiText("Missing:", "Manque :")} ${miss.map((x) => `${uiText("Scene", "Scène")} ${x.n}${x.performers.length ? ` (${esc(x.performers.slice(0, 3).join(", "))})` : ""}`).join(", ")}</div>` : ""}`;
       el.addEventListener("click", (ev) => {
         const b = ev.target.closest("[data-a]");
         if (!b) return;
-        if (b.dataset.a === "playall") startQueue(g, rows.map((r) => String(r.s.id)));
+        if (b.dataset.a === "playall") startQueue(g);
         if (b.dataset.a === "manage") {
           ev.preventDefault();
           if (ev.ctrlKey || ev.metaKey || ev.shiftKey) window.open(b.getAttribute("href"), "_blank", "noopener"); else navigate(b.getAttribute("href"));
@@ -5367,48 +5370,120 @@
   // ── Play all in order ───────────────────────────────────────────────────
   // The queue lives in this tab only; leaving the movie's scenes ends it.
   const QKEY = "moviesQueue";
-  const readQueue = () => { try { return JSON.parse(sessionStorage.getItem(QKEY) || "null"); } catch (_) { return null; } };
-  function startQueue(g, ids) {
-    if (!ids.length) return;
-    try { sessionStorage.setItem(QKEY, JSON.stringify({ name: g.name, gid: g.id, ids })); } catch (_) {}
-    navigate(`/scenes/${ids[0]}`);
+  function movieItems(g) {
+    const seen = new Set();
+    const items = [];
+    for (const scene of g.scenes || []) {
+      const id = String(scene.id);
+      if (!/^\d+$/.test(id) || seen.has(id) || !scene.files?.length) continue;
+      const link = (scene.groups || []).find(x => String(x.group.id) === String(g.id));
+      if (!link) continue;
+      seen.add(id);
+      items.push({id, title: scene.title || scene.files[0].basename || uiText("Scene", "Scène")+" "+id,
+        duration: durOf(scene) || 0, index: Number(link.scene_index) || 0});
+    }
+    const numbered = items.filter(x => x.index > 0);
+    // Unnumbered originals and bonus files stay available on the group page.
+    return (numbered.length ? numbered : items).sort((a,b) => a.index-b.index || Number(a.id)-Number(b.id));
   }
-  const hooked = new WeakSet();
-  function queueTick() {
-    const q = readQueue();
-    const m = location.pathname.match(/^\/scenes\/(\d+)/);
-    let chip = document.getElementById("mv-queue");
-    if (!q || !m || !q.ids.includes(m[1])) { if (chip) chip.remove(); return; }
-    const i = q.ids.indexOf(m[1]);
-    const next = q.ids[i + 1];
-    if (!chip) {
+  function readQueue() {
+    try {
+      const q = JSON.parse(sessionStorage.getItem(QKEY));
+      return q && Array.isArray(q.ids) && q.ids.length && q.ids.every(id=>typeof id==="string" && /^\d+$/.test(id)) ? q : null;
+    } catch (_) { return null; }
+  }
+  const queueScene = () => (location.pathname.match(/^\/scenes\/(\d+)(?:\/|$)/)||[])[1];
+  let playIntent=null, requestSerial=0;
+  function notifyQueue() { window.dispatchEvent(new CustomEvent("movies:queue-change",{detail:readQueue()})); }
+  function stopQueue(){
+    ++requestSerial;
+    playIntent=null;
+    try {sessionStorage.removeItem(QKEY);} catch (_) {}
+    document.getElementById("mv-queue")?.remove();
+    notifyQueue();
+  }
+  const queueVideo=()=>document.querySelector("#VideoJsPlayer video, video.vjs-tech, .scene-player video");
+  function playEntry(id) {
+    const q=readQueue();
+    if (!q?.ids.includes(id)) return;
+    const prev=queueVideo(), same=queueScene()===id;
+    playIntent={id,prev: same ? null : prev,src:prev?.currentSrc,at:Date.now()};
+    if (!same) navigate("/scenes/"+id);
+    queueTick();
+    notifyQueue();
+  }
+  function startQueue(g) {
+    const items=movieItems(g);
+    if (!items.length) return;
+    ++requestSerial;
+    const q={name:g.name,gid:String(g.id),ids:items.map(x=>x.id),items};
+    try {sessionStorage.setItem(QKEY,JSON.stringify(q));}
+    catch (_) {window.alert(uiText("Allow session storage to play the movie.","Autorise le stockage de session pour lire le film."));return;}
+    playEntry(q.ids[0]);
+  }
+  async function loadMovieQueue(gid){
+    if (!/^\d+$/.test(gid)) return;
+    const serial=++requestSerial, path=location.pathname;
+    try {
+      const result=await gql(`query ($id:ID!){findGroup(id:$id){id name scenes{id title files{basename duration} groups{group{id} scene_index}}}}`,{id:gid});
+      if(serial!==requestSerial || location.pathname!==path)return;
+      if (!result?.findGroup || !movieItems(result.findGroup).length) throw Error();
+      startQueue(result.findGroup);
+    } catch (_) {
+      if(serial===requestSerial)window.alert(uiText("No playable scenes found.","Aucune scène lisible trouvée."));
+    }
+  }
+  window.addEventListener("movies:queue-command",ev=>{
+    const d=ev.detail||{};
+    if(d.action==="stop")stopQueue();
+    if(d.action==="play")playEntry(String(d.id));
+    if(d.action==="start")loadMovieQueue(String(d.gid));
+  });
+  const hooked=new WeakSet();
+  function queueTick(){
+    const q=readQueue(), id=queueScene();
+    let chip=document.getElementById("mv-queue");
+    if(!q){chip?.remove();return;}
+    const i=q.ids.indexOf(id);
+    if(i<0){stopQueue();return;}
+    if(!chip){
       injectStyles();
-      chip = document.createElement("div");
-      chip.id = "mv-queue";
-      chip.setAttribute("role", "status");
-      chip.addEventListener("click", (ev) => {
-        const b = ev.target.closest("[data-a]");
-        if (!b) return;
-        const cur = readQueue();
-        if (b.dataset.a === "stop") { try { sessionStorage.removeItem(QKEY); } catch (_) {} chip.remove(); }
-        if (b.dataset.a === "next" && cur) { const at = cur.ids.indexOf((location.pathname.match(/^\/scenes\/(\d+)/) || [])[1]); if (cur.ids[at + 1]) navigate(`/scenes/${cur.ids[at + 1]}`); }
+      chip=document.createElement("div");
+      chip.id="mv-queue";
+      chip.setAttribute("role","status");
+      chip.addEventListener("click",ev=>{
+        const b=ev.target.closest("[data-a]");
+        if(!b)return;
+        if(b.dataset.a==="stop")stopQueue();
+        else playEntry(b.dataset.id);
       });
       document.body.appendChild(chip);
     }
-    const html = `${ic("film")}<span><b>${esc(q.name)}</b> · ${i + 1} of ${q.ids.length}</span>
-      ${next ? `<button class="mv-btn" data-a="next">${ic("next")} ${uiText("Next", "Suivant")}</button>` : ""}<button class="mv-x" data-a="stop" aria-label="${uiText("Stop playing the movie", "Arrêter la lecture du film")}">${ic("x")}</button>`;
-    if (chip.dataset.at !== `${m[1]}`) { chip.innerHTML = html; chip.dataset.at = m[1]; }
-    const v = document.querySelector("#VideoJsPlayer video, video.vjs-tech");
-    if (v && !hooked.has(v)) {
+    const panel=document.querySelector("[data-ember-movie-queue]");
+    chip.style.setProperty("display",panel?.getClientRects().length?"none":"flex","important");
+    const key=q.gid+":"+id+":"+q.ids.length;
+    if(chip.dataset.at!==key){
+      chip.dataset.at=key;
+      chip.innerHTML=`${ic("film")}<span><b>${esc(q.name)}</b> · ${i+1} / ${q.ids.length}</span>
+        ${i?`<button class="mv-btn" data-a="prev" data-id="${q.ids[i-1]}" aria-label="${uiText("Previous","Précédente")}">‹</button>`:""}
+        ${q.ids[i+1]?`<button class="mv-btn" data-a="next" data-id="${q.ids[i+1]}">${ic("next")} ${uiText("Next","Suivante")}</button>`:""}
+        <button class="mv-x" data-a="stop" aria-label="${uiText("Leave movie mode","Quitter le mode film")}">${ic("x")}</button>`;
+    }
+    const v=queueVideo();
+    if(!v)return;
+    if(!hooked.has(v)){
       hooked.add(v);
-      v.addEventListener("ended", () => {
-        const cur = readQueue();
-        const id = (location.pathname.match(/^\/scenes\/(\d+)/) || [])[1];
-        if (!cur || !cur.ids.includes(id)) return;
-        const n = cur.ids[cur.ids.indexOf(id) + 1];
-        if (n) navigate(`/scenes/${n}`);
-        else { try { sessionStorage.removeItem(QKEY); } catch (_) {} }
+      v.addEventListener("ended",()=>{
+        const cur=readQueue(), at=cur?.ids.indexOf(queueScene());
+        if(!cur||at<0||!v.isConnected||v!==queueVideo()||playIntent||!v.ended)return;
+        if(cur.ids[at+1])playEntry(cur.ids[at+1]);else stopQueue();
       });
+      v.addEventListener("canplay",()=>{if(playIntent)queueTick();});
+    }
+    if(playIntent && (playIntent.id!==id || Date.now()-playIntent.at>30000)) playIntent=null;
+    if(playIntent && v.readyState>=2 && (playIntent.prev!==v || v.currentSrc!==playIntent.src)){
+      playIntent=null;
+      if(v.paused)v.play().catch(()=>{}); // Native controls stay available if autoplay is denied.
     }
   }
 
@@ -6477,6 +6552,8 @@
       S.busy = false; draw();
     }
     function onClick(ev) {
+    const playMovie=ev.target.closest?.("[data-movie-play]");
+    if(playMovie){ev.preventDefault();loadMovieQueue(playMovie.dataset.moviePlay);return;}
       const t = ev.target && ev.target.closest ? ev.target.closest("[data-sxs-s], [data-sxs-c], [data-sxs-a]") : null;
       if (!t || !S.el || !S.el.contains(t) || t.disabled) return;
       ev.preventDefault();

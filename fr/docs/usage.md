@@ -92,3 +92,9 @@ Chaque ligne rapproche un fichier Stash de sa fiche TPDB. Compare les deux duré
 Le bouton **Corriger les liens TPDB** vise les lignes marquées **À corriger**. Il exige un fichier unique, une seule fiche concordante, les deux empreintes pHash et OSHash identiques aux valeurs publiées pour cette fiche et un écart maximal de deux secondes avec chaque durée publiée pour les empreintes. Les empreintes locales restent sur le serveur. Une correspondance ambiguë reste à vérifier.
 
 La confirmation remplace uniquement les URL de scènes TPDB et les identifiants TPDB concernés. Les autres liens, la distribution, les titres, les illustrations, les groupes et les fichiers restent en place. La fiche du film est relue avant l’écriture et une modification de la sélection invalide la confirmation. Les mises à jour sont individuelles. En cas d’interruption, vérifie **Historique** pour annuler le lot ou relance le contrôle pour afficher les écarts restants.
+
+## Lire le film
+
+Ouvre un groupe ou la liste Compléter et choisis **Lire le film**. La lecture suit les numéros positifs des scènes. Si des scènes sont numérotées, les fichiers sans numéro et la scène zéro sont écartés pour éviter de lire aussi l’original. Si aucune scène n’est numérotée, la lecture suit les identifiants croissants. Vérifie alors l’ordre avant de commencer.
+
+Utilise Précédente, Suivante ou Quitter le mode film dans cet onglet. La file se termine après la dernière scène. Avec une version compatible d’Ember, sélectionne directement un chapitre dans la liste latérale. Si le navigateur bloque la lecture automatique, appuie sur Lecture dans le lecteur Stash.
