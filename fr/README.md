@@ -6,7 +6,7 @@ Regroupe les scènes d’un film et regarde-les dans l’ordre. Depuis Stash, re
 
 ![Ember lit la première scène sur quatre et la met en évidence dans la liste de lecture](docs/images/ember.png)
 
-*La lecture enchaînée est disponible sur cette branche. Vérifie les [notes de version](https://github.com/NewLouwa/stash-movies-toolkit/releases) avant d’installer une archive. [Ember](https://github.com/NewLouwa/StashEmber) ajoute la liste latérale. Movies Toolkit fonctionne aussi avec le lecteur standard de Stash.*
+*La lecture enchaînée nécessite Movies Toolkit 2.2.0 ou une version ultérieure. Vérifie les [notes de version](https://github.com/NewLouwa/stash-movies-toolkit/releases) avant d’installer une archive. [Ember](https://github.com/NewLouwa/StashEmber) ajoute la liste latérale. Movies Toolkit fonctionne aussi avec le lecteur standard de Stash.*
 
 ## Installation dans Stash
 

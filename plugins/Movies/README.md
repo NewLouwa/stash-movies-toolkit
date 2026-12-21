@@ -1,5 +1,7 @@
 # Movies Toolkit
 
+**Play a movie** — Open a movie or the **Complete** list and choose **Play movie**. Number the scenes in the group and leave the original unnumbered. With Ember, select a scene from the playlist or choose **Exit movie**.
+
 English · [Français](fr/README.md)
 
 Open **Movies Toolkit** in the top bar or visit `/movies?tab=full`. The header lets you switch between English (default) and French. The browser saves the preference for this site. The native Stash library remains available at `/groups`.

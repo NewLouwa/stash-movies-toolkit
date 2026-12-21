@@ -28,6 +28,6 @@ with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as z:
 sha = hashlib.sha256(package.read_bytes()).hexdigest()
 index = [{"id": "MoviesToolkit", "name": "Movies Toolkit", "version": version,
           "path": package.name, "date": date, "sha256": sha,
-          "metadata": {"description": "Identify films and scenes, compare editions, verify credits and repair groups. English and French."}}]
+          "metadata": {"description": "Play movies in scene order, compare editions and repair groups. Optional Ember playlist. English and French."}}]
 (out / "index.yml").write_text(json.dumps(index, indent=2), encoding="utf-8")
 print(package.name, sha)

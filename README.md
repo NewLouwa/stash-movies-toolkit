@@ -8,7 +8,7 @@ Turn a folder of scenes into a movie you can watch in order. Match files to an e
 
 ![Ember playing the first of four scenes with the current scene highlighted in the playlist](docs/images/ember.png)
 
-*The playback feature shown here is on this branch. Check the [release notes](https://github.com/NewLouwa/stash-movies-toolkit/releases) before installing a packaged version. [Ember](https://github.com/NewLouwa/StashEmber) adds the side playlist. Movies Toolkit also works with the standard Stash player.*
+*Continuous playback requires Movies Toolkit 2.2.0 or later. Check the [release notes](https://github.com/NewLouwa/stash-movies-toolkit/releases) before installing a packaged version. [Ember](https://github.com/NewLouwa/StashEmber) adds the side playlist. Movies Toolkit also works with the standard Stash player.*
 
 ## Install in Stash
 

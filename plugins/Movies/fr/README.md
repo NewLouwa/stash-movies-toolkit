@@ -1,5 +1,7 @@
 # Movies Toolkit
 
+**Lire un film** — Ouvre un film ou la liste **Compléter**, puis clique sur **Lire le film**. Numérote les scènes dans le groupe et laisse l’original sans numéro. Avec Ember, sélectionne une scène dans la liste ou clique sur **Quitter le film**.
+
 [English](../README.md) · Français
 
 Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.

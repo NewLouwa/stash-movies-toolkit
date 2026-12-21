@@ -32,7 +32,7 @@ if __name__ == "__main__":
     threading.Thread(target=server.serve_forever, daemon=True).start()
     publish("baseline")
     run("install", "v2", "MoviesToolkit")
-    assert plugins()[0]["version"] == "2.0.0"
+    assert plugins()[0]["version"] == json.loads(Path("baseline/index.yml").read_bytes())[0]["version"]
     q(
         'mutation{configurePlugin(plugin_id:"MoviesToolkit",input:{disableChapterKey:true})}'
     )

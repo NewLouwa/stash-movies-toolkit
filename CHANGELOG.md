@@ -2,6 +2,12 @@
 
 # Release notes
 
+## 2.2.0
+
+- Start playback from a movie or the Complete tab. Numbered scenes play in order and unnumbered originals stay out of the queue.
+- With compatible Ember builds, jump to any scene in the playlist or exit movie mode. The standard Stash player also works.
+- Start playback even when preloading is disabled. Illustrated guides show desktop and mobile controls.
+
 ## 2.1.0
 
 Shared Stash-Plugins installation, manual Done state, existing movie reconciliation and TPDB scene handoff to the optional player.
