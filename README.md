@@ -1,58 +1,98 @@
 # Movies Toolkit for Stash
 
-[![Plugin checks](https://github.com/NewLouwa/stash-movies-toolkit/actions/workflows/tests.yml/badge.svg)](https://github.com/NewLouwa/stash-movies-toolkit/actions/workflows/tests.yml) · [MIT](LICENSE) · [Releases](https://github.com/NewLouwa/stash-movies-toolkit/releases)
+[![Plugin checks](https://github.com/NewLouwa/stash-movies-toolkit/actions/workflows/tests.yml/badge.svg)](https://github.com/NewLouwa/stash-movies-toolkit/actions/workflows/tests.yml) · [MIT](LICENSE)
 
-English · [Français](fr/README.md)
+English · [Français](fr/README.md) · [Install](#install-in-stash) · [Play a movie](#play-a-movie) · [User guide](docs/usage.md) · [Troubleshooting](#troubleshooting)
 
-Find the movies behind your scenes, compare editions, check which files belong together and fill gaps in existing Stash groups. Open **Movies Toolkit** in the top bar. **Movies** opens the native Stash library at `/groups`.
+Turn a folder of scenes into a movie you can watch in order. Match files to an edition, compare covers and fix misplaced scenes without leaving Stash.
 
-[User guide](docs/usage.md) · [Installation and testing](docs/technique.md) · [Plugin reference](plugins/Movies/README.md)
+![Ember playing the first of four scenes with the current scene highlighted in the playlist](docs/images/ember.png)
 
-English is the default. Choose **Français** in the header to switch the interface in this browser.
+*The playback feature shown here is on this branch. Check the [release notes](https://github.com/NewLouwa/stash-movies-toolkit/releases) before installing a packaged version. [Ember](https://github.com/NewLouwa/StashEmber) adds the side playlist. Movies Toolkit also works with the standard Stash player.*
 
 ## Install in Stash
 
-**Upgrading from 1.x?** Back up your database, settings and plugin directory. Remove the old `Movies` before installing `MoviesToolkit`. Both use the same `/movies` page. Reconfigure settings and schedules. [Migration](docs/installation.md) · [Privacy](PRIVACY.md)
+You need Python 3 available as `python` **where Stash runs**. No extra Python packages are needed. You can scan files, navigate chapters and play local groups without a provider key.
 
-1. Open **Settings → Plugins** and check your sources. If **Stash-Plugins** is listed, skip to step 2. Otherwise add it once with local folder `stash-plugins` and this URL.
+> **Upgrading from 1.x?** Back up the database, settings and plugin folder first. Remove `Movies` before installing `MoviesToolkit`. They share the same page. Recreate your settings and schedules. See [migration and ZIP recovery](docs/installation.md).
+
+1. Open **Settings → Plugins**. If **Stash-Plugins** is missing, add it once with local folder `stash-plugins` and this source URL.
 
    ```text
    https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
-2. Refresh sources. Under **Stash-Plugins**, install **Movies Toolkit** or choose **Update** for an existing installation from this source.
-3. Refresh your browser, open **Movies Toolkit** and check the version in Settings. Reload plugins if the shortcut is missing.
+2. Refresh sources. Under **Stash-Plugins**, select **Install** or **Update** for **Movies Toolkit**.
+3. Refresh the browser. Open **Movies Toolkit** in the top bar and check the first-run panel. Switch to **Français** in the header if desired. The choice is saved in this browser.
 
-Using another source or a modified build? [Read the migration and ZIP recovery guide](docs/installation.md) before switching sources.
+## Play a movie
 
-**Requirements** — Stash with Python 3 available as `python` in the Stash runtime. The plugin uses the Python standard library. Inventory, chapter navigation and tagging work without an API key. Movie Splitter is a separate optional service, excluded from this package. Its controls appear only when the adapter responds.
+1. Open **Movies** (`/groups`) and choose a movie. Check the scene numbers on its cards.
+2. Select **Play movie**. Playback starts at the first numbered scene and advances when each video ends.
+3. In Ember, choose any scene in the playlist or use **Exit movie** to return to regular playback. On mobile, scroll below the video.
 
+![Movie page with five files and the Play movie button above the scene cards](docs/images/group.png)
 
-## Find full movies
+**Why five files but four entries?** In this example the group contains four numbered scenes and an unnumbered original. When positive scene numbers exist, the queue skips unnumbered and zero-numbered files. Otherwise it includes all playable entries. Leave the original unnumbered to avoid playing it twice.
 
-Open **To do** and scan the library. Resume a review in **In progress** or find finished exports in **Completed**.
+<details>
+<summary>See the mobile player</summary>
 
-![Library inventory with status filters](docs/images/films.png)
+<img src="docs/images/mobile.png" width="300" alt="Mobile Ember player with the scene counter and Exit movie below the video">
 
-## Identify by folder
+</details>
 
-Search for a folder name or path. Compare the proposed edition and its cast with the local files before confirming.
+## Build and check your library
 
-![Folder search using fictional titles](docs/images/dossiers.png)
+### Find a full movie
 
-## Fill missing details
+In **To do**, set a minimum duration and select **Scan library**. The scan lists candidates without changing Stash. A long runtime alone does not confirm a movie.
 
-Open **Complete** to find incomplete records. Compare sources and select individual fields and covers.
+![Three synthetic files above the 70-minute threshold](docs/images/inventory.png)
 
-![Incomplete records](docs/images/completer.png)
+### Identify an edition
 
-## Review warnings
+Use **Identify** to start with scenes or a folder. Check the year, studio, cast and scene order before accepting a match. **Compare editions** lets you choose individual fields, including front and back covers.
 
-**Audit** separates identity conflicts from missing fields. An edition can be correct and still lack a back cover.
+<details>
+<summary>See a folder search with fictional titles</summary>
 
-![Audit with identification warnings](docs/images/audit.png)
+![Folder search and sample folders](docs/images/dossiers.png)
 
-The [screenshot script](scripts/capture_ui.py) uses fictional fixtures only.
+</details>
+
+### Complete a record
+
+Open **Complete** and expand a movie to see what is missing. Compare sources before confirming. Existing groups keep populated fields. You can also launch playback from this list.
+
+![Records missing dates, directors, synopses or durations](docs/images/records.png)
+
+### Navigate a single file
+
+Use **Chapters** to jump within a long video. During playback press **C** to add a chapter or **Shift+C** to remove the current one. Chapters keep the video intact. Creating separate video files requires the optional Movie Splitter service and its adapter.
+
+![Chapter overview for three synthetic movies](docs/images/chapters-list.png)
+
+### Check conflicting links
+
+Open **Audit** and select **Review**. Here a scene belongs to two groups. Check whether both editions should include it before removing a link. **History** lists recorded changes and available undo actions.
+
+![Group audit showing two groups that share a scene](docs/images/checks.png)
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Missing shortcut | Open `/movies?tab=full` directly, check shortcut settings and reload plugins. |
+| No playback button | Check the installed release, group membership and local video files. Refresh the browser after updating. |
+| No side playlist | Use a compatible Ember build and start playback with **Play movie**. Opening a single scene does not create a queue. |
+| No split controls | Movie Splitter runs separately. Check its adapter in the first-run panel. |
+
+**Privacy.** External lookups can send titles and identifiers to configured providers. Read the [privacy notes](PRIVACY.md) before enabling them.
+
+[Technical guide](docs/technique.md) · [Plugin reference](plugins/Movies/README.md) · [Releases](https://github.com/NewLouwa/stash-movies-toolkit/releases)
+
+*Player and library captures use an isolated Stash 0.32.1 Docker instance, synthetic landscapes and a compatible Ember build. The folder example uses [offline fixtures](scripts/capture_ui.py).*
 
 ## Licensing and distribution
 

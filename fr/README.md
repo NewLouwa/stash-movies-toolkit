@@ -1,62 +1,99 @@
 # Movies Toolkit pour Stash
 
-[English](../README.md) · Français
+[English](../README.md) · Français · [Installation](#installation-dans-stash) · [Lecture](#lire-un-film) · [Guide](docs/usage.md) · [Dépannage](#dépannage)
 
-Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.
+Regroupe les scènes d’un film et regarde-les dans l’ordre. Depuis Stash, retrouve la bonne édition, compare les jaquettes et corrige les scènes mal classées.
 
+![Ember lit la première scène sur quatre et la met en évidence dans la liste de lecture](docs/images/ember.png)
 
-**Movies Toolkit** aide à retrouver un film à partir de scènes, vérifier un découpage et compléter les fiches existantes. **Films** ouvre la bibliothèque native de Stash (`/groups`).
-
-[Guide d’utilisation](docs/usage.md) · [Installation, architecture et tests](docs/technique.md)
+*La lecture enchaînée est disponible sur cette branche. Vérifie les [notes de version](https://github.com/NewLouwa/stash-movies-toolkit/releases) avant d’installer une archive. [Ember](https://github.com/NewLouwa/StashEmber) ajoute la liste latérale. Movies Toolkit fonctionne aussi avec le lecteur standard de Stash.*
 
 ## Installation dans Stash
 
-**Depuis la 1.x** sauvegarde la base, la configuration et le dossier du plugin. Retire l’ancienne version `Movies` avant d’installer `MoviesToolkit`. Les deux utilisent la page `/movies`. Reconfigure les réglages et les tâches. [Migration](docs/installation.md) · [Confidentialité](PRIVACY.md)
+Python 3 doit être accessible avec la commande `python` **dans l’environnement qui exécute Stash**. Aucun paquet Python supplémentaire n’est nécessaire. L’inventaire, les chapitres et la lecture des films locaux fonctionnent sans clé de fournisseur.
 
-1. Dans **Paramètres → Plugins**, ouvre les sources. Si **Stash-Plugins** est déjà présente, passe à l’étape 2. Sinon, ajoute-la une seule fois avec le dossier local `stash-plugins` et cette adresse.
+> **Depuis la 1.x**, sauvegarde d’abord la base, les réglages et le dossier du plugin. Retire `Movies` avant d’installer `MoviesToolkit`. Les deux utilisent la même page. Recrée les réglages et les tâches planifiées. Consulte le [guide de migration et de secours par ZIP](docs/installation.md).
+
+1. Ouvre **Paramètres → Plugins**. Si **Stash-Plugins** manque, ajoute cette source une seule fois avec le dossier local `stash-plugins` et l’adresse suivante.
 
    ```text
    https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
-2. Actualise les sources. Dans **Stash-Plugins**, installe **Movies Toolkit** ou choisis **Mettre à jour** pour une installation existante sur cette source.
-3. Actualise le navigateur, ouvre **Movies Toolkit** et vérifie la version dans les réglages. Recharge les plugins si le raccourci manque.
+2. Actualise les sources. Sous **Stash-Plugins**, choisis **Installer** ou **Mettre à jour** pour **Movies Toolkit**.
+3. Actualise le navigateur. Ouvre **Movies Toolkit** dans la barre supérieure et vérifie le panneau de démarrage. Choisis **Français** dans l’en-tête. Le navigateur mémorise ce choix.
 
-Tu utilises une autre source ou une version modifiée ? [Consulte le guide de migration et le secours ZIP](docs/installation.md) avant de changer de source.
+## Lire un film
 
-**Prérequis** — Stash avec Python 3 disponible sous le nom `python` dans son environnement. Le plugin utilise la bibliothèque standard de Python. L’inventaire, les chapitres et les étiquettes fonctionnent sans clé API. Movie Splitter est un service facultatif séparé. Ses commandes apparaissent lorsque l’adaptateur répond.
+1. Ouvre **Films** (`/groups`), choisis un film et vérifie les numéros sur les cartes des scènes.
+2. Clique sur **Lire le film**. La lecture commence à la première scène numérotée. Chaque vidéo lance la suivante quand elle se termine.
+3. Dans Ember, sélectionne une scène dans la liste ou clique sur **Quitter le film** pour revenir à la lecture habituelle. Sur mobile, la liste se trouve sous la vidéo.
 
+![Fiche du film avec cinq fichiers et le bouton Lire le film au-dessus des scènes](docs/images/group.png)
 
-## Du fichier au film classé
+**Pourquoi cinq fichiers et quatre scènes à lire ?** Ici, le groupe contient quatre scènes numérotées et un original sans numéro. Dès qu’une scène a un numéro positif, la liste ignore les fichiers sans numéro ou numérotés zéro. Sinon, elle inclut tous les fichiers lisibles du groupe. Laisse l’original sans numéro pour éviter de revoir le film en double.
 
-Ouvre **Movies Toolkit → À traiter** et lance l’analyse. Retrouve les travaux commencés dans **En cours** et les exports classés dans **Terminés**.
+<details>
+<summary>Voir le lecteur sur mobile</summary>
 
-![Suivi des films par état et actions disponibles](docs/images/films.png)
+<img src="docs/images/mobile.png" width="300" alt="Lecteur mobile Ember avec le numéro de la scène et le bouton Quitter le film sous la vidéo">
 
-### Identifier par dossier
+</details>
 
-Recherche un dossier par son chemin et contrôle l’édition proposée avant de l’associer aux scènes.
+## Organiser sa bibliothèque
 
-![Recherche dans les dossiers fictifs](docs/images/dossiers.png)
+### Repérer un film complet
 
-### Compléter les fiches
+Dans **À traiter**, fixe une durée minimale et clique sur **Analyser la bibliothèque**. Cette étape liste les candidats sans modifier Stash. Un fichier long peut aussi être une scène isolée.
 
-Repère les fiches sans lien ou sans jaquette et consulte les détails avant de les modifier.
+![Trois vidéos fictives dépassent le seuil de 70 minutes](docs/images/inventory.png)
 
-![Fiches à compléter](docs/images/completer.png)
+### Identifier une édition
 
-### Comprendre une alerte
+Dans **Identifier**, pars des scènes ou du dossier. Vérifie l’année, le studio, la distribution et l’ordre des scènes avant de confirmer. **Comparer les éditions** permet de choisir les champs à garder, y compris le recto et le verso séparément.
 
-L’audit sépare les problèmes d’identification des champs manquants. Une fiche corrigée peut encore avoir besoin d’un verso.
+<details>
+<summary>Voir une recherche par dossier avec des titres fictifs</summary>
 
-![Audit des groupes et motifs de vérification](docs/images/audit.png)
+![Recherche par dossier et exemples de titres](docs/images/dossiers.png)
 
-Ces captures utilisent uniquement des données fictives créées par [le script de démonstration](../scripts/capture_ui.py).
+</details>
+
+### Compléter une fiche
+
+Dans **Compléter**, ouvre un film pour voir les informations manquantes. Compare les sources avant de confirmer. Les groupes existants gardent leurs champs déjà renseignés. Tu peux aussi lancer la lecture depuis cette liste.
+
+![Fiches auxquelles il manque la date, la réalisation, le synopsis ou la durée](docs/images/records.png)
+
+### Naviguer dans un fichier unique
+
+Utilise **Chapitres** pour retrouver un passage. Pendant la lecture, appuie sur **C** pour ajouter un chapitre ou sur **Maj+C** pour retirer le chapitre courant. Les chapitres laissent le fichier intact. Pour créer des fichiers vidéo séparés, il faut le service facultatif Movie Splitter et son adaptateur.
+
+![Trois films fictifs avec quatre chapitres chacun](docs/images/chapters-list.png)
+
+### Vérifier les associations
+
+Dans **Audit**, clique sur **Examiner**. Ici, une scène appartient à deux groupes. Vérifie si elle figure dans les deux éditions avant de retirer un lien. **Historique** répertorie les changements enregistrés et les annulations disponibles.
+
+![Audit de deux groupes qui partagent une scène](docs/images/checks.png)
+
+## Dépannage
+
+| Problème | Vérification |
+| --- | --- |
+| Raccourci absent | Ouvre `/movies?tab=full`, vérifie les réglages du raccourci et recharge les plugins. |
+| Bouton de lecture absent | Vérifie la version installée, le groupe et les fichiers locaux. Actualise le navigateur après une mise à jour. |
+| Liste latérale absente | Utilise une version compatible d’Ember et lance **Lire le film**. Ouvrir une scène seule ne crée aucune liste. |
+| Découpage indisponible | Movie Splitter fonctionne séparément. Vérifie son adaptateur dans le panneau de démarrage. |
+
+**Confidentialité.** Les recherches externes peuvent transmettre des titres et identifiants aux fournisseurs configurés. Consulte les [informations de confidentialité](PRIVACY.md) avant de les activer.
+
+[Guide technique](docs/technique.md) · [Référence du plugin](../plugins/Movies/fr/README.md) · [Versions](https://github.com/NewLouwa/stash-movies-toolkit/releases)
+
+*Les captures de la bibliothèque et du lecteur proviennent de Stash 0.32.1 dans Docker isolé, avec des paysages synthétiques et une version compatible d’Ember. La recherche par dossier utilise des [données fictives hors ligne](../scripts/capture_ui.py).*
 
 ## Origine et distribution
 
 Édition indépendante de **Movies Toolkit par allisless0** sous licence MIT.
 Dérivée du [projet Stash Plugins](https://gitlab.com/allisless0/stash-plugins/-/tree/603c471dc652bf638d08f50593c55493da80d27e/plugins/Movies)
 version 1.11.1. Les auteurs conservent leurs droits. Voir [LICENSE](../LICENSE).
-
-[Guide du plugin](../plugins/Movies/fr/README.md)
