@@ -4,6 +4,19 @@
 
 Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.
 
+## Installation et mise à jour
+
+1. Dans **Paramètres → Plugins**, ouvre les sources. Si **Stash-Plugins** est déjà présente, passe à l’étape 2. Sinon, ajoute-la une seule fois avec le dossier local `stash-plugins` et cette adresse.
+
+   ```text
+   https://newlouwa.github.io/Stash-Plugins/index.yml
+   ```
+
+2. Actualise les sources. Dans **Stash-Plugins**, installe **Movies Toolkit** ou choisis **Mettre à jour** pour une installation existante sur cette source.
+3. Actualise le navigateur, ouvre **Movies Toolkit** et vérifie la version dans les réglages. Recharge les plugins si le raccourci manque.
+
+Tu utilises une autre source ou une version modifiée ? [Consulte le guide de migration et le secours ZIP](https://github.com/NewLouwa/stash-movies-toolkit/blob/main/fr/docs/installation.md) avant de changer de source.
+
 ## Studios vérifiés
 
 Le plugin recherche les noms, alias, variantes de domaine et identifiants distants avant de créer un studio. Avec **Ajouter uniquement les studios vérifiés**, une création exige une fiche unique portant un identifiant distant. Les domaines inconnus, conflits et recherches indisponibles restent à vérifier. Les logos sont repris lorsqu’une source de confiance en propose un.

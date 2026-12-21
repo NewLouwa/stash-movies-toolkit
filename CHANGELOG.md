@@ -2,6 +2,10 @@
 
 # Release notes
 
+## 2.1.0
+
+Shared Stash-Plugins installation, manual Done state, existing movie reconciliation and TPDB scene handoff to the optional player.
+
 ## 2.0.0
 
 - Install under the independent ID `MoviesToolkit`. Back up and remove `Movies` 1.x first. Restore settings and schedules manually.

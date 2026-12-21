@@ -4,7 +4,7 @@
 
 ## First launch
 
-Use a separate local source path such as `movies-public`. Stash reads the index and verifies the ZIP. Test target: official Stash v0.32.1 container. Run `python --version` in the same environment as Stash. The engine has no extra Python dependencies. A browser refresh loads the interface after plugin reload.
+Use a separate local source path such as `stash-plugins`. Stash reads the index and verifies the ZIP. Test target: official Stash v0.32.1 container. Run `python --version` in the same environment as Stash. The engine has no extra Python dependencies. A browser refresh loads the interface after plugin reload.
 
 The first-use panel reports the engine version, Python and configured sources. It does not test credentials with an external request. Dismiss it with **Got it**. Reopen **Settings** to check it later. Language and dismissal are per browser.
 
@@ -37,3 +37,13 @@ Search providers receive titles or links. Opening an eligible probable scene-bas
 **No split controls** — Inventory remains usable without the adapter. If installed, check the adapter path and permissions in the [technical guide](technique.md).
 
 **Missing sources** — Verify the scraper or stash-box configuration and reload. Do not send real API keys, personal screenshots or library exports in issues.
+
+## ZIP fallback and source changes
+
+Stop plugin tasks and back up configuration, settings and the entire plugin directory including hidden files before switching sources. Updates replace local code. Keep only one active copy of `MoviesToolkit`. If switching from another source, move the previous directory outside the plugins tree before installing from Stash-Plugins. Check settings and schedules after migration.
+
+If the catalog is unavailable, obtain the plugin ZIP from [releases](https://github.com/NewLouwa/stash-movies-toolkit/releases). Check its SHA-256 against the matching catalog version. Extract the `MoviesToolkit` directory under the plugins folder. Verify `MoviesToolkit/MoviesToolkit.yml`, reload plugins and refresh the browser. Manual installations require manual updates.
+
+## Optional splitting
+
+Movie Splitter runs separately. Keep the existing service and its data outside the plugin. Check that Stash can run `<Stash config>/mediaindexer/toolkit.py`, read the videos and invoke FFmpeg and FFprobe. Configure a separate output directory and test the player before exporting. The ZIP excludes this service and its credentials.

@@ -14,14 +14,16 @@ English is the default. Choose **Français** in the header to switch the interfa
 
 **Upgrading from 1.x?** Back up your database, settings and plugin directory. Remove the old `Movies` before installing `MoviesToolkit`. Both use the same `/movies` page. Reconfigure settings and schedules. [Migration](docs/installation.md) · [Privacy](PRIVACY.md)
 
-1. In **Settings → Plugins**, add a plugin source named **Movies Toolkit**. Use a separate local path such as `movies-public` and paste this URL.
+1. Open **Settings → Plugins** and check your sources. If **Stash-Plugins** is listed, skip to step 2. Otherwise add it once with local folder `stash-plugins` and this URL.
 
    ```text
-   https://raw.githubusercontent.com/NewLouwa/stash-movies-toolkit/main/index.yml
+   https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
-2. Refresh the source, install **Movies Toolkit**, reload plugins and refresh the browser.
-3. Open **Movies Toolkit** or visit `/movies?tab=full`. Check the server status. Choose **Settings** for optional metadata sources.
+2. Refresh sources. Under **Stash-Plugins**, install **Movies Toolkit** or choose **Update** for an existing installation from this source.
+3. Refresh your browser, open **Movies Toolkit** and check the version in Settings. Reload plugins if the shortcut is missing.
+
+Using another source or a modified build? [Read the migration and ZIP recovery guide](docs/installation.md) before switching sources.
 
 **Requirements** — Stash with Python 3 available as `python` in the Stash runtime. The plugin uses the Python standard library. Inventory, chapter navigation and tagging work without an API key. Movie Splitter is a separate optional service, excluded from this package. Its controls appear only when the adapter responds.
 

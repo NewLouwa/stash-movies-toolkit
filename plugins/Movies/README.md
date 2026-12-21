@@ -4,6 +4,19 @@ English · [Français](fr/README.md)
 
 Open **Movies Toolkit** in the top bar or visit `/movies?tab=full`. The header lets you switch between English (default) and French. The browser saves the preference for this site. The native Stash library remains available at `/groups`.
 
+## Install and update
+
+1. Open **Settings → Plugins** and check your sources. If **Stash-Plugins** is listed, skip to step 2. Otherwise add it once with local folder `stash-plugins` and this URL.
+
+   ```text
+   https://newlouwa.github.io/Stash-Plugins/index.yml
+   ```
+
+2. Refresh sources. Under **Stash-Plugins**, install **Movies Toolkit** or choose **Update** for an existing installation from this source.
+3. Refresh your browser, open **Movies Toolkit** and check the version in Settings. Reload plugins if the shortcut is missing.
+
+Using another source or a modified build? [Read the migration and ZIP recovery guide](https://github.com/NewLouwa/stash-movies-toolkit/blob/main/docs/installation.md) before switching sources.
+
 ## Verified studios
 
 Movies Toolkit reuses existing studios by name, alias, domain label or unique remote ID. With **Add verified studios only** enabled, it creates a studio only after an exact, unambiguous catalog match with a remote ID. Unknown domains, conflicts and unavailable lookups stay pending. Logos are added when a trusted source provides one.

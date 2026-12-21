@@ -13,14 +13,16 @@ Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin
 
 **Depuis la 1.x** sauvegarde la base, la configuration et le dossier du plugin. Retire l’ancienne version `Movies` avant d’installer `MoviesToolkit`. Les deux utilisent la page `/movies`. Reconfigure les réglages et les tâches. [Migration](docs/installation.md) · [Confidentialité](PRIVACY.md)
 
-1. Dans **Paramètres → Plugins**, ajoute une source nommée **Movies Toolkit**. Choisis un chemin local distinct comme `movies-public` et colle cette adresse.
+1. Dans **Paramètres → Plugins**, ouvre les sources. Si **Stash-Plugins** est déjà présente, passe à l’étape 2. Sinon, ajoute-la une seule fois avec le dossier local `stash-plugins` et cette adresse.
 
    ```text
-   https://raw.githubusercontent.com/NewLouwa/stash-movies-toolkit/main/index.yml
+   https://newlouwa.github.io/Stash-Plugins/index.yml
    ```
 
-2. Actualise la source, installe **Movies Toolkit**, recharge les plugins et actualise le navigateur.
-3. Ouvre **Movies Toolkit** ou `/movies?tab=full`. Vérifie le serveur et ouvre **Réglages** pour les sources facultatives.
+2. Actualise les sources. Dans **Stash-Plugins**, installe **Movies Toolkit** ou choisis **Mettre à jour** pour une installation existante sur cette source.
+3. Actualise le navigateur, ouvre **Movies Toolkit** et vérifie la version dans les réglages. Recharge les plugins si le raccourci manque.
+
+Tu utilises une autre source ou une version modifiée ? [Consulte le guide de migration et le secours ZIP](docs/installation.md) avant de changer de source.
 
 **Prérequis** — Stash avec Python 3 disponible sous le nom `python` dans son environnement. Le plugin utilise la bibliothèque standard de Python. L’inventaire, les chapitres et les étiquettes fonctionnent sans clé API. Movie Splitter est un service facultatif séparé. Ses commandes apparaissent lorsque l’adaptateur répond.
 
