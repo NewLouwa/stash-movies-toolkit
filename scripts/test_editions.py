@@ -143,6 +143,14 @@ with sync_playwright() as pw:
         const info={titles:[{title:"Orbite - Scene 10",source:"Fichier"}],duration:7748,
           sets:[{source:"Chapitres intégrés",rows:Array(67).fill({})}],identity:"sample"};
         window.actions??=[];window.actions.push([a.action,a.scene]);
+        if(a.action==="movies"){
+          const req=JSON.parse(a.request);
+          window.actualQuery=req.url||req.text;
+          const film={title:"Orbite",source:"TPDB",ticket:"film",duration:7400,score:91,
+            reasons:["title","year","studio","near_duration"],warnings:["different_cast"]};
+          info.films=req.url?[film]:[film,{...film,score:30,warnings:["title_only"]}];
+        }
+        if(a.action==="scenes"){ info.groups=[];info.notes=[] }
         return {ok:true,json:async()=>({data:{runPluginOperation:info}})};
       };
       render()
@@ -157,8 +165,31 @@ with sync_playwright() as pw:
     assert page.input_value("dialog [data-studio]")=="Beta"
     assert "67 segments" in page.inner_text("dialog select[data-source]")
     assert page.is_enabled("dialog [data-open]")
-    page.click("[data-cancel]")
     assert page.evaluate("window.actions")==[["inspect","42"]]
+    page.click("dialog [data-search]")
+    first=page.locator("[data-films] button").first
+    assert "91/100" in first.inner_text() and "Durée proche" in first.inner_text()
+    assert "À vérifier · Distribution différente" in first.inner_text()
+    assert "Titre seul" in page.locator("[data-films] button").last.inner_text()
+    assert page.evaluate("window.actions.map(x=>x[0])")==["inspect","movies"]
+    first.click()
+    assert page.evaluate("window.actions.at(-1)[0]")=="scenes"
+    page.click("dialog [data-link]")
+    for ref in ("tpdb:123","123","studio-orbite","https://theporndb.net/movies/studio-orbite"):
+        page.fill("dialog [data-url]",ref)
+        page.click("dialog [data-search]")
+        page.locator("[data-films] button[aria-pressed=true]").wait_for()
+        assert page.evaluate("window.actualQuery")==ref
+        assert page.evaluate("window.actions.slice(-2).map(x=>x[0])")==["movies","scenes"]
+    page.click("[data-cancel]")
+    page.select_option("[data-movies-language]", "en")
+    split.click()
+    page.click("dialog [data-search]")
+    assert "Match score 91/100" in first.inner_text()
+    assert "Similar duration" in first.inner_text() and "Check " in first.inner_text()
+    assert "Different cast" in first.inner_text()
+    assert page.evaluate("window.actions.at(-1)[0]")=="movies"
+    page.click("[data-cancel]")
     page.evaluate("demo.S.groups[0].urls=[];demo.render()")
     assert split.count()==1
     page.evaluate("demo.S.groups[0].scenes[0].files[0].duration=750;demo.render()")

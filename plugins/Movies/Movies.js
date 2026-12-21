@@ -2703,16 +2703,16 @@
         .ms-search-row{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:12px 0}
         .ms-search-row label{margin:0;flex:1 1 155px}
         .ms-search-row input{margin-top:5px;width:100%;min-width:0}
-        .ms-search-row [hidden]{display:none!important}
+        .ms-search-row [hidden],.ms-foot [hidden]{display:none!important}
         .ms-search-modes{display:flex;gap:6px;flex-wrap:wrap}
         .ms-search-modes [aria-pressed=true]{border-color:#51decc;color:#80ece0;background:#153b3e}
       </style>
-      <div class="ms-search-modes"><button class="mv-btn" data-fields aria-pressed="true">${uiText("By metadata", "Par métadonnées")}</button><button class="mv-btn" data-link aria-pressed="false">${uiText("By URL", "Par URL")}</button></div>
+      <div class="ms-search-modes"><button class="mv-btn" data-fields aria-pressed="true">${uiText("By metadata", "Par métadonnées")}</button><button class="mv-btn" data-link aria-pressed="false">${uiText("URL or TPDB ID", "URL ou ID TPDB")}</button></div>
       <div class="ms-search-row">
         <label style="flex:2 1 200px">${uiText("Title", "Titre")}<input class="form-control" data-name maxlength="140" placeholder="${uiText("Movie title", "Titre du film")}"></label>
         <label style="flex:0 1 96px">${uiText("Year", "Année")}<input class="form-control" data-year inputmode="numeric" maxlength="4" placeholder="${uiText("YYYY", "AAAA")}"></label>
         <label>Studio<input class="form-control" data-studio maxlength="120" placeholder="${uiText("Optional", "Facultatif")}"></label>
-        <label hidden style="flex:1 1 270px">${uiText("Movie page URL", "URL de la fiche du film")}<input type="url" class="form-control" data-url placeholder="https://…" maxlength="1500" autocomplete="off"></label>
+        <label hidden style="flex:1 1 270px">${uiText("Movie URL, TPDB ID or slug", "URL du film, ID ou slug TPDB")}<input type="text" spellcheck="false" class="form-control" data-url placeholder="https://… · tpdb:123 · studio-film" maxlength="1500" autocomplete="off"></label>
         <button class="mv-btn mv-pri" data-search>${uiText("Search", "Rechercher")}</button>
       </div>
       <small hidden data-sites>TPDB · Adult DVD Marketplace · Adult Film Database · Adult Empire · Data18 · IAFD · IMDb</small>
@@ -2843,31 +2843,51 @@
       }catch{if(epoch===version)live.textContent=uiText("Scene search unavailable. Retry or use local timestamps.", "Recherche des scènes indisponible. Réessaie ou utilise les repères locaux.")}
       finally{if(epoch===version){pending=false;update()}}
     }
+    function matchDetails(f){
+      const labels={
+        title:uiText("Exact title","Titre exact"),alias:uiText("Alternate title","Titre alternatif"),
+        similar_title:uiText("Similar title","Titre proche"),year:uiText("Year","Année"),
+        studio:uiText("Studio","Studio"),duration:uiText("Duration","Durée"),
+        near_duration:uiText("Similar duration","Durée proche"),cast:uiText("Shared cast","Interprètes en commun"),
+        cast_id:uiText("Performer ID","ID d’interprète"),
+        different_title:uiText("Different title","Titre différent"),sequel:uiText("Possible sequel","Suite possible"),
+        different_year:uiText("Different year","Année différente"),different_studio:uiText("Different studio","Studio différent"),
+        different_duration:uiText("Different duration","Durée différente"),partial:uiText("Possible partial movie","Film potentiellement incomplet"),
+        different_cast:uiText("Different cast","Distribution différente"),title_only:uiText("Title only","Titre seul")
+      };
+      const explain=codes=>Array.isArray(codes)?codes.map(k=>Object.hasOwn(labels,k)?labels[k]:"").filter(Boolean).join(" · "):"";
+      const reasons=explain(f.reasons),warnings=explain(f.warnings);
+      return (Number.isFinite(f.score)?`<small><strong>${uiText("Match score","Score de correspondance")} ${Math.round(f.score)}/100</strong></small>`:"")
+        +(reasons?`<small>${esc(reasons)}</small>`:"")
+        +(warnings?`<small style="color:#ffcb84">${uiText("Check","À vérifier")} · ${esc(warnings)}</small>`:"")
+    }
     async function search(){
       const text=clean(name.value),epoch=++version;
       resolved=false;
       pending=true;films.replaceChildren();reset();
       const infoBox=find("[data-info]");infoBox.textContent=byURL?uiText("Reading movie details…", "Lecture de la fiche du film…"):uiText("Searching TPDB for the full movie…", "Recherche du film complet sur TPDB…");
       try{
-        if(byURL&&!url.value.trim()){infoBox.textContent=uiText("Paste the movie page URL.", "Colle l’URL de la fiche du film.");return}
+        if(byURL&&!url.value.trim()){infoBox.textContent=uiText("Enter a movie URL, TPDB ID or slug.", "Saisis une URL de film, un ID ou un slug TPDB.");return}
         if(!byURL&&year.value&&!/^(18|19|20)\d{2}$/.test(year.value)){infoBox.textContent=uiText("Check the four-digit year.", "Vérifie l’année sur quatre chiffres.");return}
         const result=await call("movies",byURL?{url:url.value.trim()}:{text,year:year.value.trim(),studio:studio.value.trim()});
         if(epoch!==version)return;
         if(!result?.films)throw Error();
-        infoBox.textContent=result.warning||(byURL?uiText("Identified from URL.", "Fiche identifiée depuis le lien."):uiText("Year and studio help rank editions.", "L’année et le studio servent à classer les éditions."));
+        const direct=byURL&&result.films.length===1;
+        const prompt=direct?uiText("Movie identified.","Film identifié."):result.films.length?
+          uiText("Choose an edition to find its scenes.","Choisis une édition pour retrouver ses scènes."):
+          uiText("No movie found. Check the title or link.","Aucun film trouvé. Vérifie le titre ou le lien.");
+        infoBox.textContent=[result.warning,prompt].filter(Boolean).join(" · ");
         result.films.forEach(f=>{
           const b=document.createElement("button");b.type="button";b.onclick=()=>choose(f,b);
-          b.innerHTML=`<b>${esc(f.title)}</b><small>${esc([f.source,f.studio,f.date].filter(Boolean).join(" · "))}</small><small>${f.duration?clock(f.duration)+uiText(" · difference ", " · écart ")+diff(f.duration-info.duration):uiText("Duration unavailable", "Durée non renseignée")}</small>`;films.append(b)
+          b.innerHTML=`<b>${esc(f.title)}</b><small>${esc([f.source,f.studio,f.date].filter(Boolean).join(" · "))}</small><small>${f.duration?clock(f.duration)+uiText(" · difference ", " · écart ")+diff(f.duration-info.duration):uiText("Duration unavailable", "Durée non renseignée")}</small>${matchDetails(f)}`;films.append(b)
         });
-        let i=byURL&&result.films.length===1?0:result.films.findIndex(f=>norm(f.title)===norm(text));
-        if(i<0)i=result.films.findIndex(f=>["Titre seul","Title only"].includes(f.source));
-        if(i>=0)await choose(result.films[i],films.children[i])
+        if(direct)await choose(result.films[0],films.children[0])
       }catch{if(epoch===version)infoBox.textContent=uiText("Search unavailable. Correct the title or use local timestamps.", "Recherche indisponible. Corrige le titre ou utilise les repères locaux.")}
       finally{if(epoch===version){pending=false;update()}}
     }
     name.value=clean(review?.film||group.splitTitle||info.titles[0].title);
     year.value=group.splitYear||(info.date||"").slice(0,4);studio.value=group.splitStudio||info.studio||"";
-    const invalidate=()=>{version++;pending=false;resolved=false;films.replaceChildren();find("[data-info]").textContent=byURL?uiText("Paste the direct movie link, then search.", "Colle le lien direct du film, puis recherche sa fiche."):uiText("Search again with these criteria.", "Relance la recherche avec ces critères.");reset()};
+    const invalidate=()=>{version++;pending=false;resolved=false;films.replaceChildren();find("[data-info]").textContent=byURL?uiText("Enter a movie URL, TPDB ID or slug.", "Saisis une URL de film, un ID ou un slug TPDB."):uiText("Search again with these criteria.", "Relance la recherche avec ces critères.");reset()};
     function mode(link){
       if(byURL===link)return;
       byURL=link;
