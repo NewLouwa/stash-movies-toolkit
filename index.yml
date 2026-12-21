@@ -2,12 +2,12 @@
   {
     "id": "MoviesToolkit",
     "name": "Movies Toolkit",
-    "version": "2.1.0",
-    "path": "MoviesToolkit-78d367a453f8.zip",
-    "date": "2026-12-21 06:19:11",
-    "sha256": "839f4f5a13952a717a6cf180641dbefe9be63fee20ed93abe3612abeb9085fff",
+    "version": "2.2.0",
+    "path": "MoviesToolkit-d19c611407d8.zip",
+    "date": "2026-12-21 17:54:45",
+    "sha256": "978bc59659fd462efd64b6bd1e0f0f1fb35e247559c71680692c6d49a592bf7e",
     "metadata": {
-      "description": "Identify films and scenes, compare editions, verify credits and repair groups. English and French."
+      "description": "Play movies in scene order, compare editions and repair groups. Optional Ember playlist. English and French."
     }
   }
 ]
