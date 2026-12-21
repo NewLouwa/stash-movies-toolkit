@@ -47,3 +47,7 @@ If the catalog is unavailable, obtain the plugin ZIP from [releases](https://git
 ## Optional splitting
 
 Movie Splitter runs separately. Keep the existing service and its data outside the plugin. Check that Stash can run `<Stash config>/mediaindexer/toolkit.py`, read the videos and invoke FFmpeg and FFprobe. Configure a separate output directory and test the player before exporting. The ZIP excludes this service and its credentials.
+
+## Docker
+
+Run `python scripts/smoke_local_docker.py PATH_TO_2_0_CATALOG` at the repository root with Docker and the 2.0.0 index and ZIP in the supplied directory. The disposable container has no external network access or host mounts. It tests a native update, settings, the Done file, uninstall and reinstall against a loopback catalog.

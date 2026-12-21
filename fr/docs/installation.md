@@ -47,3 +47,7 @@ Si le catalogue est indisponible, récupère le ZIP de la version voulue depuis 
 ## Découpage facultatif
 
 Movie Splitter reste séparé. Pour une installation existante, garde le service et ses données en dehors du plugin. Vérifie que le processus Stash peut exécuter `<config Stash>/mediaindexer/toolkit.py`, lire les vidéos et appeler FFmpeg et FFprobe. Configure un dossier de sortie distinct et vérifie le lecteur avant tout export. Le ZIP ne fournit pas ce service ni ses identifiants.
+
+## Docker
+
+Depuis la racine du dépôt avec Docker, lance `python scripts/smoke_local_docker.py DOSSIER_CATALOGUE_2_0`. Place l’index et le ZIP 2.0.0 dans le dossier indiqué. Le conteneur temporaire sans réseau externe ni montage hôte vérifie la mise à jour, les réglages, le fichier Fait, la désinstallation et la réinstallation sur un catalogue local.
