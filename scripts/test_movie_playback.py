@@ -32,7 +32,8 @@ def main():
           addEventListener('popstate',()=>{
             if(!location.pathname.startsWith('/scenes/'))return;
             const v=document.createElement('video');v.className='vjs-tech';
-            Object.defineProperties(v,{readyState:{value:4},ended:{value:true}});
+            v.preload='none';v.src='/scene/'+location.pathname.split('/')[2]+'/stream';
+            Object.defineProperties(v,{readyState:{value:0},ended:{value:true}});
             v.play=async()=>{plays.push(location.pathname)};
             document.querySelector('#VideoJsPlayer').replaceChildren(v);
           });

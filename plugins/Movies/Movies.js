@@ -5403,11 +5403,14 @@
     notifyQueue();
   }
   const queueVideo=()=>document.querySelector("#VideoJsPlayer video, video.vjs-tech, .scene-player video");
+  function queueSource(v){
+    return v?.getAttribute("src") || v?.querySelector("source[src]")?.src || v?.currentSrc || "";
+  }
   function playEntry(id) {
     const q=readQueue();
     if (!q?.ids.includes(id)) return;
     const prev=queueVideo(), same=queueScene()===id;
-    playIntent={id,prev: same ? null : prev,src:prev?.currentSrc,at:Date.now()};
+    playIntent={id,prev: same ? null : prev,src:queueSource(prev),at:Date.now()};
     if (!same) navigate("/scenes/"+id);
     queueTick();
     notifyQueue();
@@ -5478,12 +5481,19 @@
         if(!cur||at<0||!v.isConnected||v!==queueVideo()||playIntent||!v.ended)return;
         if(cur.ids[at+1])playEntry(cur.ids[at+1]);else stopQueue();
       });
-      v.addEventListener("canplay",()=>{if(playIntent)queueTick();});
+      for(const event of ["loadstart","loadedmetadata","canplay"])
+        v.addEventListener(event,()=>{if(playIntent)queueTick();});
     }
     if(playIntent && (playIntent.id!==id || Date.now()-playIntent.at>30000)) playIntent=null;
-    if(playIntent && v.readyState>=2 && (playIntent.prev!==v || v.currentSrc!==playIntent.src)){
+    const src=queueSource(v);
+    if(playIntent && (src || v.readyState>=2) && (playIntent.prev!==v || (src && src!==playIntent.src))){
+      // With preload=none the new player needs play() before canplay can fire.
+      const intent=playIntent;
       playIntent=null;
-      if(v.paused)v.play().catch(()=>{}); // Native controls stay available if autoplay is denied.
+      if(v.paused)v.play().catch(error=>{
+        if(error.name==="AbortError" && !playIntent && queueScene()===intent.id &&
+           readQueue()?.ids.includes(intent.id) && Date.now()-intent.at<10000)playIntent=intent;
+      });
     }
   }
 
