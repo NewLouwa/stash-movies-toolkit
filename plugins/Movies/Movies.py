@@ -34,7 +34,7 @@ PLUGIN_ID = "MoviesToolkit"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "2.3.0"
+PLUGIN_VERSION = "2.3.1"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -622,14 +622,14 @@ def volume_queries(title):
     return list(dict.fromkeys([root + " " + number, title, root]))
 
 
-def stashdb_hints(st, title, notes):
+def stashdb_hints(st, title, notes, context=None):
     """Only trusted group links become selectable. Never assign a scene from a text hit."""
     endpoint = st.setup().get("stashdb")
     if not endpoint:
         return []
     rows = st.q("""query ($e:String!, $q:String!) {
       scrapeSingleScene(source:{stash_box_endpoint:$e}, input:{query:$q}) {
-        title urls groups { name urls }
+        title urls groups { name urls } remote_site_id duration studio{name} performers{name}
       }}""", {"e": endpoint, "q": title})["scrapeSingleScene"]
     choices = {}
     hits = 0
@@ -637,6 +637,13 @@ def stashdb_hints(st, title, notes):
         scene = scene_number_of(row.get("title"))
         if scene and title_score(title, scene["title"]) >= SURE:
             hits += 1
+            if context is not None and row.get("remote_site_id") and title_score(title,scene["title"])==1:
+                ids=[str(local["id"]) for local in context["castRows"] if local.get("id") and any(
+                    link.get("endpoint")==endpoint and link.get("stash_id")==row["remote_site_id"]
+                    for link in local.get("stash_ids") or [])]
+                if ids and row.get("duration") and row.get("performers"):
+                    context.setdefault("verifiedCredits",{})[row["remote_site_id"]]=dict(
+                        row,localIds=ids,site=row.get("studio"),origin="StashDB",number=scene["n"])
         for group in (row.get("groups") or []) + [{"name": (scene or {}).get("title"), "urls": row.get("urls")}]:
             name = group.get("name")
             if not name or title_score(title, name) < SURE:
@@ -2234,6 +2241,11 @@ def cast_evidence(item, ctx):
     for scene in item.pop("_scenes", []) or []:
         if isinstance(scene, dict):
             records.append((scene.get("performers"), scene))
+    if item["src"]=="tpdb" and len(records)==1 and item.get("studio"):
+        # The StashDB scene is independent evidence, never a verified DVD link.
+        for extra in ctx.get("verifiedCredits",{}).values():
+            if studio_identity((extra.get("studio") or {}).get("name"),ctx)==studio_identity(item["studio"],ctx):
+                records.append((extra["performers"],extra))
     for ref_index,(credits, scene) in enumerate(records):
         for credit in credits or []:
             credit = credit if isinstance(credit, dict) else {"name":credit}
@@ -2255,13 +2267,15 @@ def cast_evidence(item, ctx):
                 continue
             k = hits[0]
             person = people[k]
+            if scene and scene.get("localIds") and person["local"].isdisjoint(scene["localIds"]):
+                continue
             entry = matches.setdefault(k, {"name":person["name"], "local":sorted(person["local"]), "via":via, "scenes":[]})
             if via=="id":
                 entry["via"]="id"
             ref = scene if scene is not None else item if item["src"]=="tpdb_scene" else None
             if ref is not None:
                 detail = {"title":ref.get("title") or "", "duration":parse_duration(ref.get("duration")),
-                          "ref":ref_index, "studio":(ref.get("site") or {}).get("name") or item.get("studio"),
+                          "ref":ref_index,"localIds":ref.get("localIds"),"origin":ref.get("origin","TPDB"), "studio":(ref.get("site") or {}).get("name") or item.get("studio"),
                           "versions":versions(ref)}
                 if detail not in entry["scenes"]:
                     entry["scenes"].append(detail)
@@ -2282,6 +2296,8 @@ def scene_evidence(proof, ctx):
                 sid = str(row.get("id"))
                 if sid not in person["local"] or len(row.get("files") or [])!=1:
                     continue
+                if ref["localIds"] and sid not in ref["localIds"]:
+                    continue
                 seconds = dur_of(row)
                 lengths = ref["versions"] or ([ref["duration"]] if ref["duration"] else [])
                 if not seconds or not lengths:
@@ -2292,7 +2308,7 @@ def scene_evidence(proof, ctx):
                 studio = ref.get("studio")
                 same = studio_identity(local,ctx)==studio_identity(studio,ctx) if local and studio else None
                 pair = pairs.setdefault((sid,ref["ref"]),dict(local=sid,title=ref["title"],studio=studio,
-                    sameStudio=same,seconds=nearest,delta=delta,people=[],close=delta<=max(4,seconds*.01)))
+                    origin=ref["origin"],sameStudio=same,seconds=nearest,delta=delta,people=[],close=delta<=max(4,seconds*.01)))
                 pair["people"].append(person["name"])
     rows = sorted(pairs.values(),key=lambda r:(not r["close"],r["sameStudio"] is not True,-len(r["people"]),r["delta"]))
     # Reject ties, including two local files competing for the same credit.
@@ -2319,6 +2335,7 @@ def rank_edition(title, item, ctx):
     pairs = scene_evidence(proof,ctx)
     proof["pairs"] = pairs
     aligned = sum(r["unique"] for r in pairs)
+    independent = any(r["origin"]=="StashDB" for r in pairs)
     partial = bool(aligned and item["src"]=="tpdb" and near and total<near*.9)
     # Unknown DVD credits are neutral. A lone film-level name is weak evidence.
     matched = proof["matches"]
@@ -2336,6 +2353,8 @@ def rank_edition(title, item, ctx):
         points["duration"] = max(points["duration"],round(20*aligned/max(1,ctx["localCount"]),2))
     if known:
         details.append((ui_text("Studio identified from folder", "Studio reconnu depuis le dossier") if ctx["folderStudio"] and norm(ctx["folderStudio"])==studio else ui_text("Same studio", "Studio identique")) if same else ui_text("Different studio · expected ", "Studio différent · attendu ") + ", ".join(ctx["studios"]))
+    if independent:
+        details.append(ui_text("StashDB scene · DVD link to check","Scène StashDB · lien au DVD à vérifier"))
     if partial:
         details.append(ui_text("Partial DVD · %d of %d local scenes aligned","DVD partiel · %d scène(s) locale(s) sur %d concordent")%(aligned,ctx["localCount"]))
     elif near:
@@ -2353,7 +2372,7 @@ def rank_edition(title, item, ctx):
         score*=.25
     weak=score<55 or (known and not same) or base<.75
     item.update(score=round(score/100,4),base=base,points=points,evidence=details,weak=weak,
-                probable=score>=75 and not weak and base>=.9 and not partial,delta=delta)
+                probable=score>=75 and not weak and base>=.9 and not partial and not independent,delta=delta)
     return item
 
 
@@ -2408,10 +2427,10 @@ def name_search(st, cand, title, notes):
     per = dict((s, decide_match(search_site(st, s, title, ctx, notes))) for s in sites)
     use = (per.get("ade") or {}).get("use") or (per.get("tpdb") or {}).get("use")
     choices = [c for p in per.values() for c in p["choices"]]
-    if isinstance(st, Stash) and st.setup().get("stashdb") and not use:
+    if isinstance(st, Stash) and st.setup().get("stashdb") and (not use or any(r.get("stash_ids") for r in context["castRows"])):
         sites.append("stashdb")
         try:
-            choices.extend(stashdb_hints(st, title, notes))
+            choices.extend(stashdb_hints(st, title, notes, context))
         except Exception as exc:
             notes.append("StashDB: " + type(exc).__name__)
     # Marketplace and scene-discovered DVDs always require confirmation.

@@ -31,11 +31,11 @@ def run(op,name,ident):
  else: raise TimeoutError(j)
  print(op,ident,j,plugins(),flush=True)
 def verify():
- assert plugins()==[{'id':'MoviesToolkit','version':'2.3.0','enabled':True}]
+ assert plugins()==[{'id':'MoviesToolkit','version':'2.3.1','enabled':True}]
  def operation(args):
   return q('mutation($a:Map!){runPluginOperation(plugin_id:"MoviesToolkit",args:$a)}',{'a':args})['runPluginOperation']
  ping=operation({'mode':'ping'})
- assert ping['version']=='2.3.0',ping
+ assert ping['version']=='2.3.1',ping
  print('ping',ping)
  assert operation({'mode':'mediaIndexer','action':'index'})=={'reviews':{},'available':False}
  js=u.urlopen('http://127.0.0.1:9999/plugin/MoviesToolkit/javascript').read()

@@ -2,6 +2,10 @@
 
 # Release notes
 
+## 2.3.1
+
+- Compare local performers, scene runtimes and studio aliases for partial DVDs. Show alternative versions and keep unverified links manual.
+
 ## 2.3.0
 
 Choose **Split movie** on the movie group. Enter a title, year and studio, or paste the movie URL, TPDB ID or slug. Select an edition after checking the score and the runtime difference. A title match alone does not confirm the edition.

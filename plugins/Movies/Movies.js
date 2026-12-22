@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "2.3.0";
+  const PLUGIN_VERSION = "2.3.1";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -4138,7 +4138,7 @@
     const hits=proof.matches;
     const comparisons=(proof.pairs||[]).map(r=>{
       const studio=r.sameStudio===true?uiText("Same studio","Même studio"):r.sameStudio===false?uiText("Different studio","Studio différent"):uiText("Studio unknown","Studio inconnu");
-      const status=r.unique?uiText("Strong clue","Indice fort"):uiText("Check match","À vérifier");
+      const status=(r.origin==="StashDB"?"StashDB · ":"")+(r.unique?uiText("Strong clue","Indice fort"):uiText("Check match","À vérifier"));
       return '<div class="'+(r.unique?"":"mv-caution")+'"><b>'+status+' · #'+esc(r.local)+'</b><br>'+esc(r.people.join(", "))+' · '+esc(r.title)+'<br>'+esc(studio)+' · '+esc(r.studio||"")+'<br>'+fmtLong(r.seconds)+' · Δ '+esc(String(r.delta))+' s</div>';
     });
     const summary=comparisons.length?comparisons[0]+(comparisons.length>1?'<details><summary>'+uiText("Other comparisons","Autres comparaisons")+' ('+(comparisons.length-1)+')</summary>'+comparisons.slice(1).join("")+'</details>' :"" ):"";

@@ -1,5 +1,9 @@
 [English](../CHANGELOG.md) · [Accueil](README.md)
 
+## 2.3.1
+
+- Comparer les interprètes locaux, la durée des scènes et les alias de studio pour les DVD partiels. Afficher les variantes et laisser les liens incertains à valider.
+
 ## 2.3.0
 
 Dans le groupe, ouvre le découpage du film. Indique le titre, l’année et le studio ou colle l’URL, l’identifiant TPDB ou le slug du film. Compare le score et l’écart de durée avant de choisir l’édition. Un titre identique ne suffit pas à confirmer l’édition.

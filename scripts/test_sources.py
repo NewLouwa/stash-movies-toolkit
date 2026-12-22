@@ -70,3 +70,19 @@ ctx["castRows"].append(dict(local,id="42",performers=[{"name":"Another performer
 ctx["castRows"][0]["files"]=[{"duration":1234}]
 assert not dvd("Adam & Eve Pictures",2748)["points"]["duration"]
 print("Synthetic partial DVD comparison OK", a["score"], b["score"])
+
+# Two versions of one credit must not count as two separate scenes.
+endpoint="https://stashdb.org/graphql"
+st.setup.return_value={"stashdb":endpoint}
+st.q.return_value={"scrapeSingleScene":[dict(title="Orbit sc4 - Alex",duration=1269,
+    studio={"name":"Alpha Pictures"},remote_site_id="credit",performers=[{"name":"Alex"}])]}
+copies=[dict(id=str(i),files=[dict(duration=d)],performers=[dict(id="a",name="Alex")],
+             stash_ids=[dict(endpoint=endpoint,stash_id="credit")],studio={"name":"Alpha Pictures"})
+        for i,d in enumerate([1269.59,1477.99])]
+ctx=m["evidence_context"](st,{"scenes":copies},"Orbit")
+ctx["studioAliases"]={"alpha":"7","alphapictures":"7"}
+m["stashdb_hints"](st,"Orbit",[],ctx)
+proof=score(src="tpdb",studio="Alpha",duration=7930,versions=[],performers=["Alex"])
+assert [r["unique"] for r in proof["castEvidence"]["pairs"]]==[True,False]
+assert proof["points"]["duration"]==10 and not proof["probable"]
+assert not score(src="tpdb",studio="Beta")["castEvidence"]["pairs"]

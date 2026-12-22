@@ -1,6 +1,6 @@
 name: Movies Toolkit
 description: "Identify movies, manage covers and chapters, track splits and audit groups. English and French UI."
-version: 2.3.0
+version: 2.3.1
 url: https://github.com/NewLouwa/stash-movies-toolkit
 
 # Requests to other sites go through the server: Stash's page policy blocks
