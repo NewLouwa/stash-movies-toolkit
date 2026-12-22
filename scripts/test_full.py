@@ -1,5 +1,6 @@
 """Exercise the native Stash tab against synthetic GraphQL data in Chromium."""
 
+import os
 from pathlib import Path
 
 
@@ -73,6 +74,70 @@ def main(lang):
         assert "Python 3.12" in page.locator("[data-mv-check]").inner_text()
         page.click("[data-act=setup-done]")
         assert page.locator("[data-mv-check]").count()==0
+        # Use generated landscape thumbnails, never production screenshots.
+        def poster(route):
+            n=int(route.request.url.split("/")[-2])
+            a,b=[("#594786","#f8ba80"),("#126a76","#b1dec5"),("#953e3e","#ffbc70"),("#263b76","#84b4d3")][n%4]
+            route.fulfill(content_type="image/svg+xml",body=f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200">
+            <linearGradient id="g" x2="0" y2="1"><stop stop-color="{a}"/><stop offset="1" stop-color="{b}"/></linearGradient>
+            <rect width="320" height="200" fill="url(#g)"/><circle cx="{70+n%5*40}" cy="87" r="37" fill="#fff3d2"/>
+            <path d="M0 160L{50+n%3*48} 65L180 135L260 80L320 130V200H0" fill="{a}"/>
+            <path d="M0 110L120 168L{200+n%4*27} 100L320 82V200H0" fill="#121529" opacity=".75"/></svg>''')
+        page.route("**/scene/*/screenshot",poster)
+        if os.getenv("MT_EMBER"):
+            page.add_style_tag(path=str(Path(os.environ["MT_EMBER"])/"Ember.css"))
+            page.add_style_tag(content="body{font-family:Arial;margin:0}.top-nav{display:none}")
+        page.evaluate("""()=>{
+          saved.forEach((r,i)=>Object.assign(r,{title:['Dawn','Beyond the Ridge','Signal','Northbound','Moonlight','Red Valley','Echoes','The Crossing','Wild Coast','Meridian','Blue Hour'][i]||'Film '+i,studio:{name:['Atlas','Aurora Films','Studio West'][i%3]},date:'2021-02-11',urls:[],stash_ids:[],performers:[{name:'Alex Doe'}]}));
+          saved[9].groups=[{group:{id:'4'}}];
+          saved[10].stash_ids=[{endpoint:'https://stashdb.org/graphql',stash_id:'example'}];
+          window.origFetch=fetch;
+          window.fetch=async (url,o)=>JSON.parse(o.body).variables?.a?.mode==='lookup'?{ok:true,json:async()=>({data:{runPluginOperation:{choices:[{title:'Example',studio:'Studio West',score:0.67,src:'TPDB'}]}}})}:JSON.parse(o.body).variables?.a?.mode==='editionReview'?{ok:true,json:async()=>({data:{runPluginOperation:{rows:{11:[{title:"Example - Scene 4",kind:"PHASH",source:"StashDB"}]}}}})}:origFetch(url,o)
+        }""")
+        click("scan")
+        page.wait_for_selector(".v3-list")
+        def shot(name):
+            if lang=="fr" and os.getenv("MT_SHOTS"):
+                page.screenshot(path=str(Path(os.environ["MT_SHOTS"])/(name+".png")))
+        page.set_viewport_size({"width":1366,"height":960})
+        shot("toolkit3-pc")
+        page.click("[data-v3=quick]")
+        page.keyboard.press("j")
+        assert page.locator(".v3-list [aria-current=true]").get_attribute("data-id")=="3"
+        page.keyboard.press("k")
+        page.keyboard.press("Escape")
+        page.evaluate("saved[10].files[0].duration=1295")
+        page.click("[data-v3=clips]")
+        page.click("[data-v3=read]")
+        page.wait_for_selector(".v3-list")
+        assert page.locator(".v3-list [aria-current=true]").get_attribute("data-id")=="11"
+        assert not page.locator(".v3-list [data-id='10']").count()
+        assert page.locator(".v3-list button").count()==1
+        page.click("[data-v3=cast]")
+        assert page.locator(".v3-list button").count()==30
+        page.click("[data-v3=cast]")
+        page.click("[data-v3=proof]")
+        page.get_by_text("Example - Scene 4",exact=True).wait_for()
+        assert page.locator("[data-title-hint]").input_value()=="Example"
+        page.click("[data-v3=editions]")
+        page.get_by_text("Example",exact=True).wait_for()
+        shot("toolkit3-extraits")
+        page.click("[data-v3=films]")
+        page.click("[data-view=active]")
+        assert page.locator(".v3-detail [data-fi=review]").is_visible()
+        page.click("[data-view=new]")
+        page.set_viewport_size({"width":390,"height":844})
+        assert page.evaluate("document.documentElement.scrollWidth<=390")
+        shot("toolkit3-mobile")
+        page.locator(".v3-list button").first.click()
+        assert page.locator(".v3-detail").is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth<=390")
+        shot("toolkit3-detail")
+        page.click("[data-v3=back]")
+        assert not page.evaluate("window.calls.length")
+        page.set_viewport_size({"width":1280,"height":720})
+        page.click("[data-v3=batch]")
+        page.evaluate("""()=>{window.fetch=origFetch;saved.forEach((r,i)=>{r.title="Film "+i;r.groups=[];r.files[0].duration=6500-i})}""")
         page.evaluate("window.noAdapter=true")
         click("scan")
         page.wait_for_selector(".mv-film-row")

@@ -4,6 +4,13 @@
 
 English · [Français](fr/README.md) · [Install](#install-in-stash) · [Play a movie](#play-a-movie) · [User guide](docs/usage.md) · [Troubleshooting](#troubleshooting)
 
+## Inbox in 3.0
+
+- **Full movies** reads indexed Stash videos in pages of 100, starting at 70 minutes by default. Pick a title and follow the action on its card. Movie Splitter is optional for inventory and required for cutting.
+- **Possible excerpts** reads ungrouped single-file scenes of any length. Movie links, numbered scenes and catalogue IDs come first. Enable **Include cast only** to search by performer too. Compare fingerprints or enter a movie title to compare editions. Each external lookup requires a separate action. Results never change group membership.
+- **Quick review** is optional. J and K navigate, Enter opens the primary action and Escape exits the mode. Confirmations still apply. **Batch & queue** opens advanced tools.
+
+
 Turn a folder of scenes into a movie you can watch in order. Match files to an edition, compare covers and fix misplaced scenes without leaving Stash.
 
 ![Ember playing the first of four scenes with the current scene highlighted in the playlist](docs/images/ember.png)

@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "2.3.1";
+  const PLUGIN_VERSION = "3.0.0";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -1827,7 +1827,7 @@
   const setPref = (k, v) => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ ...prefs(), [k]: v })); } catch (_) {} };
 
   const S = {
-    tab: TAB_NAMES.includes(prefs().tab) ? prefs().tab : "find",
+    tab: TAB_NAMES.includes(prefs().tab) ? prefs().tab : "full",
     // groups: your movies, in first (the page is drawn then); cands: the movies
     // in your scenes, once every finder read is in; findErr: why they are not
     setup: null, scenes: null, groups: null, cands: null, err: "", findErr: "", reading: "",
@@ -2445,9 +2445,15 @@
   // 1.8.0 (audit 2026-11-10): Sources, last, as in the other toolkits
   // 1.9.0: By folder, beside Find (a forum request)
   // 1.9.4 (plan 2026-12-05): the last tab is Settings with the cog, as in Performers Toolkit (its key stays `sources`)
-  const TABS = () => [["full",uiText("To do", "À traiter"),"film"],["find",uiText("Identify", "Identifier"),"search"],["movies",uiText("Complete", "Compléter"),"list"],
+  const SUBTABS = () => [["full",uiText("To do", "À traiter"),"film"],["find",uiText("Identify", "Identifier"),"search"],["movies",uiText("Complete", "Compléter"),"list"],
     ["chapters",uiText("Chapters", "Chapitres"),"flag"],["audit","Audit","check"],["history",uiText("History", "Historique"),"undo"]];
 
+  const TABS=()=>[["full",uiText("Inbox","À traiter"),"film"],["movies",uiText("Movies","Films"),"list"],["history",uiText("Activity","Activité"),"undo"]];
+  const parentTab=k=>({find:"full",folder:"full",chapters:"movies",audit:"history"})[k]||k;
+  function sectionTabs(){
+    const k=parentTab(S.tab);
+    return ["movies","history"].includes(k)?`<div class="mv-line mv-switch">${SUBTABS().filter(([v])=>parentTab(v)===k).map(([v,l])=>`<button class="mv-chip ${S.tab===v?"on":""}" data-tab="${v}">${l}</button>`).join("")}</div>`:"";
+  }
   // Keyboard ownership (audit K3, 2026-11-03): while a sheet of /movies or
   // a chapter dot's menu is open the keys are this plugin's (RT.claimKeys),
   // so other plugins' keys stand down; every way out gives them back
@@ -2492,10 +2498,10 @@
     const evidence=[state, linked?uiText("Group duration matches", "Durée du groupe concordante"):"",chapters?chapters+uiText(" chapters"," chapitres"):"",s.scene_markers.length?s.scene_markers.length+uiText(" markers"," marqueurs"):"",flagged?uiText("Numbered scene", "Scène numérotée"):"",s.files.length!==1?uiText("Multiple files", "Plusieurs fichiers"):""].filter(Boolean);
     return evidence.join(" · ");
     };
-    return {id:s.id,title:s.title||file.basename||uiText("Untitled", "Sans titre"),duration,eligible:s.files.length===1,
+    return {id:s.id,studio:s.studio?.name,date:s.date,title:s.title||file.basename||uiText("Untitled", "Sans titre"),duration,eligible:s.files.length===1,
       tags:s.tags.map(t=>t.id),stamp:s.updated_at,organized:s.organized,complete,stage:complete?"done":["queued","running"].includes(review?.split?.state)?"running":prepared?"prepared":review?"review":"identify",evidenceText,bucket:complete?"done":review?"active":"new",ready:!!review&&!review.identifiedOnly};
   }
-  const FI_FIELDS="id updated_at organized title files { basename duration } groups { group { duration } } tags { id } custom_fields scene_markers { id }";
+  const FI_FIELDS="id updated_at organized title studio { name } date files { basename duration } groups { group { duration } } tags { id } custom_fields scene_markers { id }";
   async function filmScan(){
     FI.selected.clear();FI.rows=null;FI.page=0;FI.plan=null;FI.status="";
     const reviews=await serverOp("mediaIndexer",{action:"index"}).catch(()=>null);
@@ -2579,6 +2585,143 @@
     const status=r?names[r.status]:q.current===id?uiText("Current","En traitement"):uiText("Queued","En file");
     return `<div class="mv-muted">#${esc(id)} · ${esc(status||"—")}${r?.title?" · "+esc(r.title):""}${r?.refs?" · "+r.hits+"/"+r.refs+" "+uiText("matched","reconnues"):""}</div>`;
   }
+  // Guided inbox. Local inventory and optional catalogue requests stay separate.
+  const desk={id:null,detail:false,batch:false,quick:false,clips:false,items:null,proof:new Map()};
+  function inboxRows(){
+    if(!desk.clips)return filmFiltered();
+    const q=FI.q.trim().toLowerCase();
+    return (desk.items||[]).filter(r=>(desk.cast||r.rank>1)&&[r.title,r.cast,r.studio].join(" ").toLowerCase().includes(q));
+  }
+  async function readClips(){
+    const items=new Map();
+    let count;
+    for(let page=1;;page++){
+      const data=(await gql(`query Excerpts($page:Int!){findScenes(filter:{page:$page,per_page:100,sort:"id",direction:ASC},scene_filter:{is_missing:"group"}){count scenes{id title date studio{name} groups{group{id}} urls stash_ids{endpoint stash_id} performers{id name alias_list stash_ids{endpoint stash_id}} files{basename duration}}}}`,{page})).findScenes;
+      if(count!==undefined&&count!==data.count)throw Error(uiText("Library changed. Try again.","Bibliothèque modifiée. Réessaie."));
+      count=data.count;
+      for(const s of data.scenes){
+        if(s.groups.length||s.files.length!==1)continue;
+        const number=sceneNameOf(s), link=s.urls.map(movieKeyOf).find(Boolean);
+        const catalog=s.stash_ids.some(x=>x.stash_id&&/^https:\/\/(?:api\.)?(?:stashdb\.org|theporndb\.net)\//i.test(x.endpoint));
+        const cast=s.performers.map(x=>x.name).join(", ");
+        if(!link&&!number&&!catalog&&!cast)continue;
+        const clues=[link&&uiText("Film link","Lien film"),number&&uiText("Numbered scene","Scène numérotée"),catalog&&uiText("Catalogue ID","ID catalogue"),cast].filter(Boolean);
+        items.set(s.id,{scene:s,number,link,id:s.id,title:s.title||s.files[0].basename,duration:durOf(s),cast,studio:s.studio?.name,date:s.date,
+          rank:link?4:number?3:catalog?2:1,evidenceText:()=>clues.join(" · ")});
+      }
+      FI.busy=uiText("Reading ungrouped scenes","Lecture des scènes sans groupe")+" · "+Math.min(page*100,count)+" / "+count;render();
+      if(page*100>=count)break;
+      if(data.scenes.length!==100)throw Error(uiText("Incomplete page","Page incomplète"));
+    }
+    desk.items=[...items.values()].sort((a,b)=>b.rank-a.rank);
+    desk.proof.clear();
+  }
+  function deskActionAfterConfirm(id){
+    const rows=inboxRows(),i=rows.findIndex(r=>r.id===id);
+    if(i===-1&&rows.length){desk.id=rows[Math.min(rows.length-1,FI.page*30)].id;return}
+    if(i>=0&&rows[i+1]){desk.id=rows[i+1].id;FI.page=Math.floor((i+1)/30)}
+  }
+  function deskAction(action,id){
+    if(FI.busy)return;
+    const rows=inboxRows();
+    if(action==="batch"){desk.batch=!desk.batch;FI.plan=null;FI.pending=false}
+    if(action==="quick")desk.quick=!desk.quick;
+    if(action==="cast"){desk.cast=!desk.cast;FI.page=0;desk.detail=false}
+    if(action==="back")desk.detail=false;
+    if(action==="pick"){desk.id=id;desk.detail=true}
+    if(action==="forward"||action==="backward"){
+      const r=rows[rows.findIndex(x=>x.id===desk.id)+(action==="forward"?1:-1)];
+      if(!r)return;
+      desk.id=r.id;FI.page=Math.floor(rows.indexOf(r)/30);
+    }
+    if(action==="clips"||action==="films"){
+      desk.clips=action==="clips";desk.detail=false;desk.id=null;FI.q="";FI.page=0;FI.status="";
+    }
+    if(action==="editions"){
+      const r=rows.find(x=>x.id===id);
+      const title=pageEl.querySelector("[data-title-hint]")?.value.trim();
+      if(!r||!title)return;
+      r.hint=title;r.editions=null;
+      const c={key:"excerpt:"+id,title,links:r.link?[r.link]:[],scenes:[{id,n:r.number?.n||null,scene:r.scene}]};
+      FI.status="";FI.busy=uiText("Comparing editions…","Comparaison des éditions…");render();
+      serverOp("lookup",{cand:JSON.stringify(candPayloadOf(c,null))}).then(v=>{
+        if(!v)throw Error(uiText("No response","Aucune réponse"));
+        r.editions=v.choices?.length?v.choices:[v.movie||v.scraped||v.pick].filter(Boolean);
+        r.notes=v.notes||[];
+      }).catch(e=>FI.status=e.message).finally(()=>{FI.busy="";render()});
+      return;
+    }
+    if(action==="read"||action==="proof"){
+      FI.status="";FI.busy=uiText("Checking…","Vérification…");render();
+      const job=action==="read"?readClips():serverOp("editionReview",{ids:JSON.stringify([id]),url:""}).then(v=>{
+        if(!v?.rows)throw Error(uiText("Check unavailable","Vérification indisponible"));
+        desk.proof.set(id,v);
+        const r=rows.find(x=>x.id===id),hits=v.rows[id]||[];
+        if(r&&!r.hint&&hits.length===1)r.hint=sceneNumberOf(hits[0].title)?.title;
+      });
+      job.catch(e=>FI.status=e.message).finally(()=>{FI.busy="";if(action==="read")FI.page=0;render()});return;
+    }
+    render();
+    const active=pageEl.querySelector(".v3-list [aria-current=true]");
+    if(active?.offsetWidth)active.scrollIntoView({block:"nearest"});
+    else if(action==="pick")pageEl.querySelector(".v3-detail")?.scrollIntoView({block:"nearest"});
+  }
+  function deskStage(r){
+    if(desk.clips)return ["",uiText("Cast","Casting"),uiText("ID","ID"),uiText("Number","Numéro"),uiText("Film link","Lien film")][r.rank];
+    if(!r.eligible)return uiText("Files","Fichiers");
+    if(!FI.splitter)return uiText("Local","Local");
+    return ({done:uiText("Done","Terminé"),running:uiText("Cutting","Découpage"),prepared:uiText("Ready","Prêt")})[r.stage]||
+      (r.ready?uiText("Review","Vérifier"):r.bucket==="active"?uiText("Metadata","Métadonnées"):uiText("Identify","Identifier"));
+  }
+  function deskList(){
+    const rows=inboxRows(), clip=desk.clips;
+    FI.page=Math.max(0,Math.min(FI.page,Math.ceil(rows.length/30)-1));
+    const start=FI.page*30, list=rows.slice(start,start+30);
+    const r=list.find(x=>x.id===desk.id)||list[0];
+    if(!r)return `<p class="mv-muted">${uiText("No matches. Try another filter.","Aucun résultat. Essaie un autre filtre.")}</p>`;
+    desk.id=r.id;
+    const i=rows.indexOf(r), proof=desk.proof.get(r.id),hits=proof?.rows?.[r.id]||[];
+    const step=r.complete?4:r.ready?(["running","prepared"].includes(r.stage)?3:2):r.bucket==="active"?1:0;
+    const labels=[uiText("Identify","Identifier"),uiText("Metadata","Métadonnées"),uiText("Scenes","Scènes"),uiText("Split","Découper"),uiText("Finish","Terminer")];
+    const cue=[uiText("Confirm the movie and edition","Confirmer le film et son édition"),uiText("Find the scene list","Retrouver les scènes"),uiText("Review scene boundaries","Vérifier les limites des scènes"),uiText("Review the split","Contrôler le découpage"),uiText("Files organized","Fichiers classés")];
+    const cta=[uiText("Identify movie","Identifier le film"),uiText("Continue setup","Compléter la fiche"),uiText("Open timeline","Ouvrir la timeline"),r.stage==="running"?uiText("Track progress","Suivre la tâche"):uiText("Review split","Vérifier le découpage"),uiText("View result","Voir le résultat")];
+    const photo=x=>`<img loading="lazy" alt="" src="/scene/${esc(x.id)}/screenshot">`;
+    return `<div class="v3-panes ${desk.detail?"detail":""}">
+      <div class="v3-left"><div class="v3-list">${list.map(x=>`<button data-v3="pick" data-id="${esc(x.id)}" aria-current="${x===r}">${photo(x)}<span><b>${esc(x.title)}</b><small>${esc([fmtTime(x.duration),x.studio].filter(Boolean).join(" · "))}</small></span><em>${deskStage(x)}</em></button>`).join("")}</div>
+      ${rows.length>30?`<div class="mv-line"><button class="mv-btn" data-fi="prev" ${start?"":"disabled"}>‹</button>${start+1}–${start+list.length} / ${rows.length}<button class="mv-btn" data-fi="next" ${start+30<rows.length?"":"disabled"}>›</button></div>`:""}</div>
+      <section class="v3-detail"><div class="v3-bar"><button class="mv-link v3-back" data-v3="back">← ${uiText("List","Liste")}</button><span class="mv-grow">${deskStage(r)} · ${i+1} / ${rows.length}</span><button class="mv-btn" aria-label="${uiText("Previous","Précédent")}" data-v3="backward" ${i?"":"disabled"}>←</button><button class="mv-btn" aria-label="${uiText("Next","Suivant")}" data-v3="forward" ${i+1<rows.length?"":"disabled"}>→</button></div>
+      <div class="v3-hero">${photo(r)}<div><strong>${esc(r.title)}</strong><p>${esc([r.studio,r.date?.slice(0,4),fmtTime(r.duration)].filter(Boolean).join(" · "))}</p><a class="mv-link" href="/scenes/${esc(r.id)}">${uiText("View in Stash","Voir dans Stash")} ↗</a></div></div>
+      ${clip?`<h3>${uiText("Which movie?","Quel film ?")}</h3><p>${esc(r.evidenceText())}</p>
+      ${proof?`<p>${esc((proof.failed||[]).join(", "))}</p>${hits.map(h=>`<p><b>${esc(h.title)}</b> · ${esc([h.source,h.kind,h.studio].filter(Boolean).join(" · "))}</p>`).join("")||uiText("No fingerprint match","Aucune empreinte correspondante")}`:""}
+      <p class="mv-muted">${uiText("A scene match does not prove the film edition.","Une scène reconnue ne confirme pas l’édition du film.")}</p>
+      <div class="v3-bar"><input data-title-hint aria-label="${uiText("Possible movie title","Titre du film supposé")}" placeholder="${uiText("Possible movie title","Titre du film supposé")}" value="${esc(r.hint||r.number?.title||(r.link?r.title:""))}">
+      <button class="mv-btn" data-v3="editions" data-id="${esc(r.id)}" ${r.hint||r.number||r.link?"":"disabled"}>${uiText("Compare editions","Comparer les éditions")}</button></div>
+      <div data-edition-list>${r.editions?r.editions.map(e=>`<p><b>${esc(e.title||e.name||r.hint)}</b> · ${esc([e.src,e.studio?.name||e.studio,e.date,e.duration?fmtTime(e.duration):"",Number.isFinite(e.score)?Math.round(e.score*100)+"%":""].filter(Boolean).join(" · "))}</p>`).join("")||esc(r.notes.join(" · ")||uiText("No edition found","Aucune édition trouvée")):""}</div>
+      <button class="mv-btn mv-pri" data-v3="proof" data-id="${esc(r.id)}">${uiText("Compare fingerprints","Comparer les empreintes")}</button> <button data-tab="find" class="mv-link">${uiText("By scene","Par scène")} →</button>`:
+      !FI.splitter||!r.eligible?`<p>${esc(r.evidenceText())}</p><button class="mv-btn" data-tab="find">${uiText("Identify by scene","Identifier par scène")}</button>`:
+      `<ol>${labels.map((l,n)=>`<li class="${n<=step?"lit":""}" ${n===step?'aria-current="step"':""}>${n<step?"✓ ":""}${l}</li>`).join("")}</ol>
+      <h3>${cue[step]}</h3><p>${esc(r.evidenceText())}</p>
+      <div class="v3-bar"><button class="mv-btn mv-pri" data-fi="${r.ready?"review":"prepare"}" data-id="${esc(r.id)}">${cta[step]} →</button>
+      ${r.ready?`<button class="mv-link" data-fi="refresh" data-id="${esc(r.id)}">${uiText("Update metadata","Actualiser les métadonnées")}</button>`:""}</div>`}
+      ${desk.quick?`<small>J / K · ${uiText("Navigate","Parcourir")} &nbsp; ↵ ${uiText("Open for confirmation","Ouvrir pour confirmer")} · Esc ${uiText("Exit","Quitter")}</small>`:""}</section></div>`;
+  }
+  function renderDesk(){
+    const clips=desk.clips, loaded=clips?desk.items:FI.rows;
+    if(desk.batch)return `<button class="mv-link" data-v3="batch">← ${uiText("Back to inbox","Retour à la file")}</button>`+renderFullFilms();
+    return `<div class="mv-films v3"><fieldset ${FI.busy?"disabled":""}>
+      <div class="v3-bar"><button class="mv-chip ${clips?"":"on"}" data-v3="films">${uiText("Full movies","Films complets")}</button>
+      <button class="mv-chip ${clips?"on":""}" data-v3="clips">${uiText("Possible excerpts","Extraits à vérifier")}</button>
+      <button class="mv-link" data-tab="find">${uiText("By scene","Par scène")}</button><button class="mv-link" data-tab="folder">${uiText("By folder","Par dossier")}</button>
+      <span class="mv-grow"></span>${clips?"":`<button class="mv-link" data-v3="batch">${uiText("Batch & queue","Lots et tâches")}</button>`}</div>
+      <div class="v3-bar"><div class="mv-grow mv-muted">${clips?uiText("Ungrouped single files with clues · all durations","Fichiers seuls sans groupe avec indices · toutes durées"):uiText("All indexed Stash videos · minimum duration","Toutes les vidéos indexées dans Stash · durée minimale")}</div>
+      ${clips?"":`<label><input data-mi="minutes" type="number" min="1" max="1440" value="${FI.minutes}" aria-label="${uiText("Minimum minutes","Minimum en minutes")}"> min</label>`}
+      <button class="mv-btn ${loaded?"":"mv-pri"}" ${clips?'data-v3="read"':'data-fi="scan"'}>${loaded?uiText("Refresh","Actualiser"):uiText("Scan library","Analyser la bibliothèque")}</button></div>
+      <div role="status">${esc(FI.busy||(typeof FI.status==="function"?FI.status():FI.status))}</div>
+      ${loaded?`<div class="v3-bar">${clips?`<button class="mv-chip ${desk.cast?"on":""}" aria-pressed="${!!desk.cast}" data-v3="cast">${desk.cast?"✓ ":""}${uiText("Include cast only","Inclure casting seul")} (${desk.items.filter(x=>x.rank===1).length})</button>`:filmTabs()}<span class="mv-grow"></span>
+      <input type="search" data-mi="q" aria-label="${uiText("Filter","Filtrer")}" placeholder="${clips?uiText("Title, cast, studio","Titre, casting, studio"):uiText("Movie title","Titre du film")}" value="${esc(FI.q)}">
+      <button class="mv-chip ${desk.quick?"on":""}" data-v3="quick" aria-pressed="${desk.quick}">${desk.quick?"✓ ":""}${uiText("Quick review","Validation rapide")}</button></div><div data-film-list>${deskList()}</div>`:
+      `<div class="mv-start"><b>${clips?uiText("Find scenes without a group","Repérer les scènes sans groupe"):uiText("Start with your library","Commencer par la bibliothèque")}</b><p>${uiText("Read-only inventory. No changes to files or metadata.","Inventaire en lecture seule. Fichiers et métadonnées inchangés.")}</p></div>`}</fieldset></div>`;
+  }
   function renderFullFilms(){
     const plan=FI.plan;
     return `<div class="mv-card mv-films">${analysisPanel()}<fieldset ${FI.busy?"disabled":""}><div class="mv-line mv-scan"><div class="mv-grow"><b>${uiText("Full movies", "Films complets")}</b><div class="mv-muted">${uiText("Find by duration without changing Stash.", "Repérage par durée sans modification de Stash.")}</div></div><label>${uiText("Minimum (min)", "Minimum (min)")} <input data-mi="minutes" type="number" min="1" max="1440" value="${FI.minutes}"></label>
@@ -2600,6 +2743,13 @@
   }
   function filmInput(t){
     if(FI.busy)return;
+    if(t.hasAttribute("data-title-hint")){
+      const r=inboxRows().find(x=>x.id===desk.id);
+      if(r){r.hint=t.value;r.editions=null}
+      pageEl.querySelector("[data-edition-list]")?.replaceChildren();
+      pageEl.querySelector('[data-v3=editions]').disabled=!t.value.trim();
+      return;
+    }
     const field=t.dataset.mi;
     if(t.dataset.film){if(t.checked)FI.selected.add(t.dataset.film);else FI.selected.delete(t.dataset.film);}
     else if(field==="minutes"){FI.minutes=Math.min(1440,Math.max(1,Math.floor(+t.value||1)));FI.rows=null;FI.selected.clear();}
@@ -2611,7 +2761,7 @@
     if(redraw){render();return}
     const dest=pageEl.querySelector("[data-film-list]");
     const batch=pageEl.querySelector(".mv-batch");if(batch)batch.hidden=!(FI.selected.size||FI.undo);
-    if(dest)dest.innerHTML=filmTable();
+    if(dest)dest.innerHTML=desk.batch?filmTable():deskList();
   }
   async function filmRead(ids){
     const d=await gql(`query Selected($ids:[ID!]!){findScenes(ids:$ids,filter:{per_page:-1}){scenes{${FI_FIELDS}}}}`,{ids});
@@ -3037,8 +3187,8 @@
     const plan=FI.plan;
     FI.plan=null;
     try{
-      if(action==="scan"){FI.busy=uiText("Reading movies…", "Lecture des films…");render();await filmScan()}
-      if(action==="view"&&FI.view!==d.view){FI.view=d.view;FI.page=0;FI.selected.clear()}
+      if(action==="scan"){desk.detail=false;FI.busy=uiText("Reading movies…", "Lecture des films…");render();await filmScan()}
+      if(action==="view"&&FI.view!==d.view){desk.detail=false;desk.id=null;FI.view=d.view;FI.page=0;FI.selected.clear()}
       if(action==="all")for(const r of filmFiltered())if(r.eligible)FI.selected.add(r.id);
       if(action==="none")FI.selected.clear();
       if(action==="prev")FI.page=Math.max(0,FI.page-1);
@@ -3049,13 +3199,17 @@
         if(outcome){
           const row=FI.rows.find(r=>r.id===d.id);
           if(action==="prepare"){
-            row.ready=outcome!=="identified";row.bucket="active";
+            row.ready=outcome!=="identified";row.bucket="active";row.stage="review";
             row.evidenceText=()=>row.ready?uiText("Check split", "Découpage à vérifier"):uiText("Metadata needed", "Métadonnées à compléter");
             FI.reviews[d.id]=row.ready?true:{identifiedOnly:true};
             FI.selected.delete(d.id);reconcileFilms();
             FI.status=uiText("Movie confirmed · Find it in “In progress”.", "Film confirmé · Retrouve-le dans « En cours ».")
           }
-          if(outcome!=="identified")await filmReview(d.id)
+          if(outcome!=="identified")await filmReview(d.id);
+          if(!desk.batch&&action==="prepare"){
+            if(desk.quick)deskActionAfterConfirm(d.id);
+            else if(FI.view==="new"){FI.view="active";desk.id=d.id;FI.page=Math.floor(Math.max(0,filmFiltered().indexOf(row))/30)}
+          }
         }
       }
       if(action==="review"){FI.busy=uiText("Opening split review…", "Ouverture du découpage…");render();await filmReview(d.id)}
@@ -3076,7 +3230,7 @@
     let body;
     // 1.8.0: the page is there once your movies are in (S.groups); Find waits for its finder reads on its own
     const in1 = !!S.groups;
-    if (S.tab === "full") body = renderFullFilms();
+    if (S.tab === "full") body = renderDesk();
     else if (S.err) body = `<div class="mv-card mv-err">${uiText("Movies could not read your library:", "Lecture de la bibliothèque impossible :")} ${esc(S.err)} <button class="mv-link" data-act="retry">${uiText("Try again", "Réessayer")}</button></div>`;
     else if (S.tab === "movies" && S.focusId) body = renderFocus();
     else if (!in1) body = loadingHtml(S.reading || uiText("Reading your movies…", "Lecture des films…"));
@@ -3089,9 +3243,9 @@
         ${in1 && !["full","audit"].includes(S.tab) ? `<span class="mv-read">${S.refreshing ? `<span data-a="reading">${esc(S.reading)}</span>`
           : `<button class="mv-link" data-act="refresh" ${S.busy || runActive() ? "disabled" : ""} title="${uiText("Reload scenes and groups", "Relire les scènes et groupes")}">${ic("refresh")} ${uiText("Refresh", "Actualiser")}</button>`}</span>` : ""}
         <select class="mv-language" data-movies-language aria-label="${uiText("Language","Langue")}"><option value="en" ${uiLanguage==="en"?"selected":""}>English</option><option value="fr" ${uiLanguage==="fr"?"selected":""}>Français</option></select>
-        <button class="mv-btn mv-sm" data-tab="sources">${ic("cog")} ${uiText("Settings", "Réglages")}</button>
-        <div class="mv-tabs" role="tablist">${TABS().map(([k,l,i])=>{const on=S.tab===k||k==="find"&&S.tab==="folder";return `<button class="mv-tab${on?" on":""}" role="tab" aria-selected="${on}" style="--tc:var(--bl)" data-tab="${k}">${ic(i)}${l}</button>`}).join("")}</div></div>
-      ${firstRun()}
+        <button class="mv-btn mv-sm" data-tab="sources" aria-label="${uiText("Settings","Réglages")}">${ic("cog")} ${uiText("Settings", "Réglages")}</button>
+        <div class="mv-tabs" role="tablist">${TABS().map(([k,l,i])=>{const on=parentTab(S.tab)===k;return `<button class="mv-tab${on?" on":""}" role="tab" aria-selected="${on}" style="--tc:var(--bl)" data-tab="${k}">${ic(i)}${l}</button>`}).join("")}</div></div>
+      ${firstRun()}${sectionTabs()}
       ${["find","folder"].includes(S.tab)?`<div class="mv-line mv-switch"><button class="mv-chip ${S.tab==="find"?"on":""}" data-tab="find">${uiText("By scene", "Par scène")}</button><button class="mv-chip ${S.tab==="folder"?"on":""}" data-tab="folder">${uiText("By folder", "Par dossier")}</button><span class="mv-grow"></span>${in1?setupCard():""}</div>`:""}
       ${in1 && oldServer() ? `<div class="mv-card mv-warnc"><div class="mv-ch">${ic("refresh")}<b>${uiText("Update the server part", "Mettre à jour le serveur")}</b></div><div class="mv-note">${esc(oldServer())}</div></div>` : ""}
       ${S.tab === "find" && S.cands && !S.focusId ? "" : `<div data-a="run">${runCard()}</div>`}
@@ -4889,6 +5043,8 @@
     if(edition){ev.preventDefault();changeEdition(edition);return;}
     const splitFile=ev.target.closest?.("[data-split-file]");
     if(splitFile){ev.preventDefault();openGroupSplit(splitFile);return}
+    const guide=ev.target.closest?.("[data-v3]");
+    if(guide){ev.preventDefault();deskAction(guide.dataset.v3,guide.dataset.id);return}
     const fi=ev.target.closest?.("[data-fi]");
     if(fi){ev.preventDefault();filmAction(fi.dataset);return}
     if(ev.target.closest?.(".mv-films")&&!ev.target.closest?.("[data-go],button[data-tab]"))return;
@@ -6040,6 +6196,18 @@
   function onDocKey(ev) {
     // another plugin's panel owns the keys (audit K3): nothing here acts
     if (!RT.keysFree()) return;
+    if(desk.quick && !desk.batch && S.tab==="full" && pageEl?.querySelector(".v3-detail") && pageEl?.isConnected && !FI.busy &&
+       !ev.defaultPrevented && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey &&
+       !document.querySelector("dialog[open],[aria-modal=true]") && !RT.isTextEntry(ev.target)){
+      const action=({j:"forward",k:"backward",Escape:"quick"})[ev.key];
+      if(action){ev.preventDefault();ev.stopPropagation();deskAction(action);return}
+      if(ev.key==="Enter"&&(!ev.target.closest?.("button,a,select")||ev.target.closest?.("[data-v3=quick]"))&&!ev.repeat){
+        ev.preventDefault();ev.stopPropagation();
+        if(!pageEl.querySelector(".v3-detail")?.offsetWidth)deskAction("pick",desk.id);
+        else pageEl.querySelector(".v3-detail .mv-pri")?.click();
+        return;
+      }
+    }
     // a chapter dot's menu open: Esc closes it (THEME: keyboard), here in
     // the one listener rather than one of its own
     const dm = document.getElementById("mv-dotmenu");
@@ -6742,6 +6910,62 @@
   --pu: var(--sx-pu); --ma: var(--sx-ma); --acc: var(--bl); }
 .mv { max-width: 1180px; margin: 24px auto 48px; padding: 18px; color: var(--tx); font-size: 14px; text-align: left;
   background: var(--bg); border-radius: 16px; border: 1px solid var(--sx-deep); border-top-color: var(--sx-slab); box-shadow: 0 20px 50px -20px rgba(0,0,0,calc(.7*var(--sx-k))); }
+
+.mv .v3 {--accent:var(--ember,var(--bl));container-type:inline-size}
+.v3 .v3-bar {display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.v3 [role=status]{font-size:13px;color:var(--tx2)}
+.mv .v3 input[type=number]{width:78px}
+.v3-panes{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;align-items:start}
+.v3-list{overflow:auto;max-height:60vh;scrollbar-width:thin}
+.mv .v3-list button{width:100%;display:grid;grid-template-columns:72px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px;text-align:left;background:var(--bg2);color:var(--tx);border:1px solid transparent;border-radius:9px;margin-bottom:5px;font:inherit}
+.mv .v3-list button:hover{background:var(--ui)}
+.mv .v3-list [aria-current=true]{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,var(--bg2))}
+.v3-list b,.v3-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v3 small,.v3-detail p{color:var(--tx2);margin:6px 0;line-height:1.5}
+.v3-list em{font:inherit;font-size:12px;color:var(--tx2)}
+.v3-list [aria-current=true] em,.v3-detail .lit{color:var(--accent)}
+.v3 img{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:6px;background:var(--ui)}
+.v3-detail{border-radius:12px;border:1px solid var(--ui3);padding:8px 24px 22px;background:var(--bg2);overflow-wrap:anywhere}
+.v3-hero{display:grid;grid-template-columns:40% 1fr;gap:20px;align-items:center;margin:22px 0}
+.v3-hero strong{font-size:clamp(20px,2.1vw,30px);line-height:1.2;color:var(--hi)}
+.v3-detail h3{font-size:18px;margin:22px 0 6px}
+.v3-detail ol{list-style:none;display:flex;gap:5px;margin:24px 0;padding:0}
+.v3-detail li{flex:1;border-top:3px solid var(--ui3);padding-top:8px;color:var(--tx2);font-size:12px}
+.v3-detail li.lit{border-color:currentColor}
+.mv .v3-detail .mv-pri{padding:12px 18px}
+.mv .v3-back{display:none}
+.mv .v3 button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.mv .v3 input:not([type=checkbox]){border-color:var(--ui3);background:var(--ui)}
+.mv .v3 .mv-link{color:var(--ember,var(--bl))}
+.mv .v3 .mv-link:hover{text-decoration:underline}
+.v3-detail .v3-bar{margin-bottom:0}
+@media(max-width:600px){
+.mv:has(.v3) .mv-head>a{display:none}
+.mv:has(.v3) .mv-head{gap:6px}
+.mv:has(.v3) .mv-title{font-size:16px}
+.mv:has(.v3) .mv-language{max-width:100px}
+.mv:has(.v3) .mv-head [data-tab=sources]{font-size:0}
+.mv:has(.v3) .mv-head [data-tab=sources] svg{width:18px;height:18px}
+.mv .v3 .v3-bar{gap:6px}
+.mv .v3 .v3-bar button{font-size:12px;min-height:34px}
+.mv .v3 .v3-bar input[type=search]{flex:1;width:110px}
+.mv .v3 .v3-bar [data-fi=view]{padding:6px}
+}
+@container(max-width:780px){
+.v3-panes{display:block}
+.v3-panes.detail .v3-left,.v3-panes:not(.detail) .v3-detail{display:none}
+.mv .v3-back{display:block}
+.v3-detail{padding:4px 12px 14px}
+.v3-hero{gap:12px;grid-template-columns:32% 1fr}
+.v3-detail ol{display:grid}
+.v3-detail li{font-size:0}
+.v3-detail li[aria-current]{grid-column:span 3;font-size:12px}
+.v3-detail ol{grid-template-columns:repeat(7,1fr)}
+.mv .v3-list button{grid-template-columns:52px minmax(0,1fr) auto;padding:8px;gap:7px}
+.mv .v3-detail .mv-pri{width:100%}
+.v3:has(.detail) fieldset>.v3-bar{display:none}
+.v3:has(.detail) fieldset>[role=status]:empty{display:none}
+}
 .mv-films fieldset{border:0;min-width:0;padding:0}
 .mv-films .mv-line{gap:9px;flex-wrap:wrap;margin:10px 0}
 .mv-films input:not([type=checkbox]){background:var(--card);color:inherit;border:1px solid currentColor;border-radius:6px;padding:7px;max-width:100%}

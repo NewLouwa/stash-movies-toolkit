@@ -4,6 +4,13 @@
 
 [English](../README.md) · Français
 
+## À traiter dans la 3.0
+
+- **Films complets** lit les vidéos indexées dans Stash par pages de 100, à partir de 70 minutes par défaut. Sélectionne un film et suis le bouton de la fiche. Movie Splitter reste facultatif pour l’inventaire et nécessaire pour découper.
+- **Extraits à vérifier** lit les scènes sans groupe et avec un seul fichier, toutes durées confondues. Les liens film, numéros et identifiants de catalogue passent en premier. Active **Inclure casting seul** pour filtrer aussi par interprète, puis compare les empreintes ou indique un titre pour comparer les éditions. Chaque recherche externe est déclenchée séparément. Les résultats ne modifient aucun groupe.
+- **Validation rapide** est facultative. J et K changent de fiche, Entrée ouvre l’action principale, Échap quitte le mode. Les confirmations restent obligatoires. **Lots et tâches** donne accès aux opérations avancées.
+
+
 Dans la barre de Movies Toolkit, choisis **Français** ou **English**. Le plugin démarre en anglais. Le navigateur mémorise ton choix pour ce site. Cette préférence ne modifie ni les fiches importées ni la langue de Stash.
 
 ## Découper un film
