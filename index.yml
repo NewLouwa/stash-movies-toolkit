@@ -2,10 +2,10 @@
   {
     "id": "MoviesToolkit",
     "name": "Movies Toolkit",
-    "version": "2.3.1",
-    "path": "MoviesToolkit-91091340334b.zip",
-    "date": "2026-12-22 13:51:06",
-    "sha256": "8637a553f3417a33a0456d773ffe25c660fbf6a8ea1b81ec908f9517634d7355",
+    "version": "3.0.0",
+    "path": "MoviesToolkit-52c4b8005f7a.zip",
+    "date": "2026-12-22 14:43:44",
+    "sha256": "6f47c6fb9190782c02026f1e9c59c502bb8e33ecbab43c684fa1ef2f54c5ccad",
     "metadata": {
       "description": "Play movies in scene order, compare editions and repair groups. Optional Ember playlist. English and French."
     }
