@@ -2180,6 +2180,12 @@ def evidence_context(st, cand, title):
     ctx["folderStudio"] = None
     ctx["localCount"] = len(sc)
     ctx["castRows"] = sc
+    ctx["studioAliases"] = {}
+    if isinstance(st, Stash) and ctx["studios"] and ctx["performers"]:
+        try:
+            ctx["studioAliases"] = {k:next(iter(v)) for k,v in studio_index(st).items() if len(v)==1}
+        except (KeyError, RuntimeError, OSError, ValueError):
+            pass
     ctx["total"] = round(sum(dur_of(x) for x in sc), 3) if sc and all(len(x.get("files") or []) == 1 and dur_of(x)>0 for x in sc) else None
     if folder and norm(title):
         # Match only the full prefix immediately before the film title.
@@ -2228,7 +2234,7 @@ def cast_evidence(item, ctx):
     for scene in item.pop("_scenes", []) or []:
         if isinstance(scene, dict):
             records.append((scene.get("performers"), scene))
-    for credits, scene in records:
+    for ref_index,(credits, scene) in enumerate(records):
         for credit in credits or []:
             credit = credit if isinstance(credit, dict) else {"name":credit}
             label = norm(credit.get("name"))
@@ -2254,10 +2260,46 @@ def cast_evidence(item, ctx):
                 entry["via"]="id"
             ref = scene if scene is not None else item if item["src"]=="tpdb_scene" else None
             if ref is not None:
-                detail = {"title":ref.get("title") or "", "duration":parse_duration(ref.get("duration"))}
+                detail = {"title":ref.get("title") or "", "duration":parse_duration(ref.get("duration")),
+                          "ref":ref_index, "studio":(ref.get("site") or {}).get("name") or item.get("studio"),
+                          "versions":versions(ref)}
                 if detail not in entry["scenes"]:
                     entry["scenes"].append(detail)
     return {"known":len(people),"available":available,"matches":sorted(matches.values(),key=lambda p:(not p["scenes"],p["via"]!="id",p["name"]))}
+
+
+def studio_identity(name, ctx):
+    key = studio_key(name)
+    return ctx.get("studioAliases", {}).get(key, "name:"+key) if key else None
+
+
+def scene_evidence(proof, ctx):
+    # Only compare a duration to a credit from the same local scene.
+    pairs = {}
+    for person in proof["matches"]:
+        for ref in person["scenes"]:
+            for row in ctx.get("castRows", []):
+                sid = str(row.get("id"))
+                if sid not in person["local"] or len(row.get("files") or [])!=1:
+                    continue
+                seconds = dur_of(row)
+                lengths = ref["versions"] or ([ref["duration"]] if ref["duration"] else [])
+                if not seconds or not lengths:
+                    continue
+                nearest = min(lengths, key=lambda n:abs(n-seconds))
+                delta = round(abs(seconds-nearest),2)
+                local = (row.get("studio") or {}).get("name") or ctx.get("folderStudio")
+                studio = ref.get("studio")
+                same = studio_identity(local,ctx)==studio_identity(studio,ctx) if local and studio else None
+                pair = pairs.setdefault((sid,ref["ref"]),dict(local=sid,title=ref["title"],studio=studio,
+                    sameStudio=same,seconds=nearest,delta=delta,people=[],close=delta<=max(4,seconds*.01)))
+                pair["people"].append(person["name"])
+    rows = sorted(pairs.values(),key=lambda r:(not r["close"],r["sameStudio"] is not True,-len(r["people"]),r["delta"]))
+    # Reject ties, including two local files competing for the same credit.
+    strong = [k for k,r in pairs.items() if r["close"] and r["sameStudio"] is True]
+    for key,r in pairs.items():
+        r["unique"] = key in strong and sum(k[0]==key[0] or k[1]==key[1] for k in strong)==1
+    return rows
 
 
 def rank_edition(title, item, ctx):
@@ -2265,7 +2307,7 @@ def rank_edition(title, item, ctx):
     names = {norm(x) for x in ctx["studios"] if norm(x)}
     studio = norm(item.get("studio"))
     known = bool(names and studio)
-    same = bool(known and studio in names)
+    same = bool(known and any(studio_identity(n,ctx)==studio_identity(item["studio"],ctx) for n in ctx["studios"]))
     total = ctx["total"]
     lengths = item.get("versions") or ([item["duration"]] if item.get("duration") else [])
     near = min(lengths,key=lambda x:abs(x-total)) if total and lengths else None
@@ -2274,6 +2316,10 @@ def rank_edition(title, item, ctx):
     years = [ctx["folderYear"]] if ctx["folderYear"] else ctx["years"]
     proof = cast_evidence(item,ctx)
     item["castEvidence"] = proof
+    pairs = scene_evidence(proof,ctx)
+    proof["pairs"] = pairs
+    aligned = sum(r["unique"] for r in pairs)
+    partial = bool(aligned and item["src"]=="tpdb" and near and total<near*.9)
     # Unknown DVD credits are neutral. A lone film-level name is weak evidence.
     matched = proof["matches"]
     cast_points = 10 * len(matched) / max(1,proof["known"])
@@ -2286,11 +2332,15 @@ def rank_edition(title, item, ctx):
               "cast":round(cast_points,2),
               "year":5 if year.isdigit() and int(year) in years else 0,
               "structure":5 if count and count==ctx["localCount"] else 0}
+    if aligned and item["src"]=="tpdb":
+        points["duration"] = max(points["duration"],round(20*aligned/max(1,ctx["localCount"]),2))
     if known:
         details.append((ui_text("Studio identified from folder", "Studio reconnu depuis le dossier") if ctx["folderStudio"] and norm(ctx["folderStudio"])==studio else ui_text("Same studio", "Studio identique")) if same else ui_text("Different studio · expected ", "Studio différent · attendu ") + ", ".join(ctx["studios"]))
-    if near:
+    if partial:
+        details.append(ui_text("Partial DVD · %d of %d local scenes aligned","DVD partiel · %d scène(s) locale(s) sur %d concordent")%(aligned,ctx["localCount"]))
+    elif near:
         label = ui_text("Combined duration", "Durée cumulée") if ctx["localCount"]>1 else ui_text("Local duration", "Durée locale")
-        label += ui_text(" matches", " compatible") if points["duration"]==20 else ui_text(" to check", " à vérifier")
+        label += ui_text(" matches", " compatible") if delta<=max(4,total*.01) else ui_text(" to check", " à vérifier")
         details.append((label+ui_text(" · difference %.2f s (%s s / %s s)", " · écart de %.2f s (%s s / %s s)")%(delta,total,near)).replace(".",ui_text(".",",")))
     if year.isdigit() and years:
         details.append((ui_text("Same year", "Année identique") if points["year"] else ui_text("Different year", "Année différente"))+" · "+year+" / "+str(years[0]))
@@ -2303,7 +2353,7 @@ def rank_edition(title, item, ctx):
         score*=.25
     weak=score<55 or (known and not same) or base<.75
     item.update(score=round(score/100,4),base=base,points=points,evidence=details,weak=weak,
-                probable=score>=75 and not weak and base>=.9,delta=delta)
+                probable=score>=75 and not weak and base>=.9 and not partial,delta=delta)
     return item
 
 

@@ -24,9 +24,9 @@ with sync_playwright() as pw:
     }""")
     page.evaluate("localStorage.setItem('movies.ui.language','fr')")
     page.add_script_tag(content=js)
-    preview=page.evaluate("""()=>demo.castClues({known:1,available:true,matches:[
+    preview=page.evaluate("""()=>demo.castClues({known:1,available:true,pairs:[{unique:true,seconds:2748,people:["Lisa Ann"],delta:0.42,title:"Chapter 4",local:"12",studio:"Demo",sameStudio:true}],matches:[
        {name:'Lisa Ann',via:'alias',local:['12'],scenes:[{title:'Chapter 4 <test>',duration:1200}]}]})""")
-    assert "Lisa Ann" in preview and "/scenes/12" in preview and "Chapter 4 &lt;test&gt;" in preview
+    assert "0.42 s" in preview and "Lisa Ann" in preview and "/scenes/12" in preview and "Chapter 4 &lt;test&gt;" in preview
 
     page.evaluate("""()=>{
       window.mount();

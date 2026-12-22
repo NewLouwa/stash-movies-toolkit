@@ -36,7 +36,7 @@ credits=[{"title":"Chapter 4","duration":1200,"performers":[{"name":"Stage alias
 matched=score(src="tpdb",_scenes=credits)
 hit=matched["castEvidence"]["matches"][0]
 assert hit["name"]=="Lisa Ann" and hit["via"]=="alias" and hit["local"]==["12"]
-assert hit["scenes"]==[{"title":"Chapter 4","duration":1200}]
+assert len(hit["scenes"])==1 and hit["scenes"][0]["title"]=="Chapter 4" and hit["scenes"][0]["duration"]==1200
 assert matched["score"]>film["score"]
 assert not score(src="tpdb")["castEvidence"]["available"]
 ctx["castRows"][0]["performers"].append({"id":"10","name":"Other","alias_list":["Stage alias"]})
@@ -45,3 +45,28 @@ person["stash_ids"]=[{"endpoint":"https://theporndb.net/graphql","stash_id":"abc
 assert score(src="tpdb",_credits=[{"name":"Different","uuid":"abc"}])["castEvidence"]["matches"][0]["via"]=="id"
 assert not score(src="tpdb",_credits=[{"name":"Lisa Ann","uuid":"xyz"}])["castEvidence"]["matches"]
 print("Performer evidence, ambiguous alias, scene detail and conflicting ID OK")
+
+# Synthetic chapter lengths and credits. Only the DVD lengths and local duration
+# reproduce the comparison screen. This fixture cannot establish a real edition.
+local={"id":"41","studio":{"name":"Adam & Eve Pictures"},"files":[{"duration":2747.58}],
+       "performers":[{"id":"9","name":"Lisa Ann"}]}
+ctx=m["evidence_context"](st,{"scenes":[local]},"Superstar MILFs")
+ctx["studioAliases"]={"adamandevepictures":"7","adamandeve":"7"}
+def dvd(studio,seconds,cast="Lisa Ann",copies=1):
+    return m["rank_edition"]("Superstar MILFs",dict(src="tpdb",title="Superstar MILFs",
+        studio=studio,duration=7930 if studio=="Adam & Eve" else 6870,
+        _scenes=[dict(title=f"Credit {i}",duration=seconds,performers=[{"name":cast}]) for i in range(copies)]),ctx)
+a=dvd("Adam & Eve",2748)
+b=dvd("Hustler",2748)
+assert a["score"]>b["score"] and not a["probable"] and a["points"]["duration"]==20
+assert a["castEvidence"]["pairs"][0]["delta"]==0.42
+assert not b["castEvidence"]["pairs"][0]["unique"]
+assert not dvd("Adam & Eve",2748,copies=2)["points"]["duration"]
+assert not dvd("Adam & Eve",2400)["points"]["duration"]
+assert not dvd("Adam & Eve",2748,"Another performer")["points"]["duration"]
+ctx["studioAliases"]={}
+assert not dvd("Adam & Eve",2748)["points"]["duration"]
+ctx["castRows"].append(dict(local,id="42",performers=[{"name":"Another performer"}]))
+ctx["castRows"][0]["files"]=[{"duration":1234}]
+assert not dvd("Adam & Eve Pictures",2748)["points"]["duration"]
+print("Synthetic partial DVD comparison OK", a["score"], b["score"])

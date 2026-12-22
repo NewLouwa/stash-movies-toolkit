@@ -4136,6 +4136,12 @@
     if(!proof?.known)return "";
     if(!proof.available)return "<small>"+uiText("Cast unavailable","Distribution indisponible")+"</small>";
     const hits=proof.matches;
+    const comparisons=(proof.pairs||[]).map(r=>{
+      const studio=r.sameStudio===true?uiText("Same studio","Même studio"):r.sameStudio===false?uiText("Different studio","Studio différent"):uiText("Studio unknown","Studio inconnu");
+      const status=r.unique?uiText("Strong clue","Indice fort"):uiText("Check match","À vérifier");
+      return '<div class="'+(r.unique?"":"mv-caution")+'"><b>'+status+' · #'+esc(r.local)+'</b><br>'+esc(r.people.join(", "))+' · '+esc(r.title)+'<br>'+esc(studio)+' · '+esc(r.studio||"")+'<br>'+fmtLong(r.seconds)+' · Δ '+esc(String(r.delta))+' s</div>';
+    });
+    const summary=comparisons.length?comparisons[0]+(comparisons.length>1?'<details><summary>'+uiText("Other comparisons","Autres comparaisons")+' ('+(comparisons.length-1)+')</summary>'+comparisons.slice(1).join("")+'</details>' :"" ):"";
     const lines=hits.map(p=>{
       const via=p.via==="id"?"TPDB ID":p.via==="alias"?"Alias":uiText("Name","Nom");
       const refs=p.scenes.map(s=>esc(s.title||uiText("Listed scene","Scène référencée"))+(s.duration?" · "+fmtLong(s.duration):""));
@@ -4143,7 +4149,7 @@
       return '<div><b>'+esc(p.name)+'</b> · '+via+(local?' · Stash '+local:'')+'<br>'+(refs.join("<br>")||uiText("Movie credit only","Crédit du film uniquement"))+'</div>';
     });
     if(!hits.length)return '<small class="mv-caution">'+uiText("No shared performer listed","Aucun interprète commun indiqué")+'</small>';
-    return '<div class="mv-cast-clues"><small>'+uiText("Local cast","Distribution locale")+' · '+hits.length+'/'+proof.known+'</small>'+lines[0]+(hits.length>1?'<details><summary>+ '+(hits.length-1)+'</summary>'+lines.slice(1).join("")+'</details>':"")+'</div>';
+    return '<div class="mv-cast-clues"><small>'+uiText("Local cast","Distribution locale")+' · '+hits.length+'/'+proof.known+'</small>'+summary+lines[0]+(hits.length>1?'<details><summary>+ '+(hits.length-1)+'</summary>'+lines.slice(1).join("")+'</details>':"")+'</div>';
   }
   function nameBlock(c, r) {
     const p = r.pick, ch = r.choices || [];
