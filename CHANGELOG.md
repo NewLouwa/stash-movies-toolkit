@@ -2,6 +2,12 @@
 
 # Release notes
 
+## 3.0.0
+
+- Review movies in a guided inbox with an optional quick review mode and a dedicated mobile view.
+- Find ungrouped excerpts by movie link, scene number or catalogue ID. Include cast-only clues on demand. Compare fingerprints and editions without automatically linking scenes.
+- Collapse matches below 40% and remove the manual diagnostics button from edition cards.
+
 ## 2.3.1
 
 - Compare local performers, scene runtimes and studio aliases for partial DVDs. Show alternative versions and keep unverified links manual.

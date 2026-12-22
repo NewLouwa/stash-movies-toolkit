@@ -1,5 +1,11 @@
 [English](../CHANGELOG.md) · [Accueil](README.md)
 
+## 3.0.0
+
+- Nouvelle file de films avec fiche guidée et validation rapide facultative sur ordinateur et mobile.
+- Les extraits sans groupe apparaissent par lien, numéro ou identifiant de catalogue. Le casting seul est facultatif. Les empreintes et éditions se comparent à la demande, sans association automatique.
+- Les résultats faibles restent sous 40 %. Les diagnostics manuels quittent les cartes.
+
 ## 2.3.1
 
 - Comparer les interprètes locaux, la durée des scènes et les alias de studio pour les DVD partiels. Afficher les variantes et laisser les liens incertains à valider.
