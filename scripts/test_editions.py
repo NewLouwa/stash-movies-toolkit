@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 root = Path(__file__).resolve().parents[1]
 backend = runpy.run_path(str(root / "plugins/Movies/Movies.py"))
 js = (root / "plugins/Movies/Movies.js").read_text(encoding="utf8").replace(
-    "if(hasPage)setTimeout(filmNav,0);", "window.demo={S,render,jobFor,groupCand,matches};")
+    "if(hasPage)setTimeout(filmNav,0);", "window.demo={S,render,jobFor,groupCand,matches,castClues};")
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel="msedge", headless=True)
     page = browser.new_page()
@@ -24,6 +24,10 @@ with sync_playwright() as pw:
     }""")
     page.evaluate("localStorage.setItem('movies.ui.language','fr')")
     page.add_script_tag(content=js)
+    preview=page.evaluate("""()=>demo.castClues({known:1,available:true,matches:[
+       {name:'Lisa Ann',via:'alias',local:['12'],scenes:[{title:'Chapter 4 <test>',duration:1200}]}]})""")
+    assert "Lisa Ann" in preview and "/scenes/12" in preview and "Chapter 4 &lt;test&gt;" in preview
+
     page.evaluate("""()=>{
       window.mount();
       const {S,render,jobFor,groupCand}=demo;

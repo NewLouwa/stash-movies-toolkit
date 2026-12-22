@@ -1069,7 +1069,7 @@
       group: c.group ? { studio: c.group.studio ? { name: c.group.studio.name } : null } : null,
       scenes: c.scenes.map((x) => ({ id: x.id, n: x.n, urls: x.scene.urls || [], stash_ids: x.scene.stash_ids || [],
         studio: x.scene.studio ? { name: x.scene.studio.name } : null, date: x.scene.date || "",
-        performers: (x.scene.performers || []).map((p) => ({ name: p.name })),
+        performers: (x.scene.performers || []).map(({id,name,alias_list,stash_ids})=>({id,name,alias_list,stash_ids})),
         files: (x.scene.files || []).map((f) => ({ duration: f.duration, basename: f.basename, folder:(f.path||"").split(/[\\/]/).at(-2)||"" })) })) };
   }
   // Which movies a scan takes: Scan (and the hub's scan) the ones not
@@ -1293,7 +1293,7 @@
   }
 
   const SCENE_FIELDS = `id title date director studio { id name } urls files { basename duration path } groups { group { id name } scene_index }
-    stash_ids { endpoint stash_id } performers { name }`;
+    stash_ids { endpoint stash_id } performers { id name alias_list stash_ids { endpoint stash_id } }`;
   // Only the scenes that can belong to a movie: a movie link, "Scene N" in
   // the name, or a whole-movie length. Several small reads, not all 20,000.
   const FINDERS = [
@@ -1356,7 +1356,7 @@
   }
   const GROUP_FIELDS = `id name aliases date duration director synopsis urls studio { id name } tags { id name } front_image_path back_image_path
     scenes { id title date director studio { id name } files { duration basename } groups { group { id } scene_index } urls stash_ids { endpoint stash_id }
-      performers { name } custom_fields }`;
+      performers { id name alias_list stash_ids { endpoint stash_id } } custom_fields }`;
   async function readGroups() {
     const d = await gql(`{ findGroups(filter: {per_page: -1, sort: "name", direction: ASC}) { groups { ${GROUP_FIELDS} } } }`);
     return (d?.findGroups?.groups || []).map((g) => ({ ...g, id: String(g.id) }));
@@ -4132,6 +4132,19 @@
     if(field) Array.from(pageEl.querySelectorAll("[data-edition]")).find(b=>b.dataset.edition===key && b.dataset.field===field && b.dataset.source===source)?.focus({preventScroll:true});
   }
 
+  function castClues(proof) {
+    if(!proof?.known)return "";
+    if(!proof.available)return "<small>"+uiText("Cast unavailable","Distribution indisponible")+"</small>";
+    const hits=proof.matches;
+    const lines=hits.map(p=>{
+      const via=p.via==="id"?"TPDB ID":p.via==="alias"?"Alias":uiText("Name","Nom");
+      const refs=p.scenes.map(s=>esc(s.title||uiText("Listed scene","Scène référencée"))+(s.duration?" · "+fmtLong(s.duration):""));
+      const local=p.local.filter(id=>/^\d+$/.test(id)).map(id=>'<a href="/scenes/'+id+'" target="_blank" rel="noopener">#'+id+'</a>').join(", ");
+      return '<div><b>'+esc(p.name)+'</b> · '+via+(local?' · Stash '+local:'')+'<br>'+(refs.join("<br>")||uiText("Movie credit only","Crédit du film uniquement"))+'</div>';
+    });
+    if(!hits.length)return '<small class="mv-caution">'+uiText("No shared performer listed","Aucun interprète commun indiqué")+'</small>';
+    return '<div class="mv-cast-clues"><small>'+uiText("Local cast","Distribution locale")+' · '+hits.length+'/'+proof.known+'</small>'+lines[0]+(hits.length>1?'<details><summary>+ '+(hits.length-1)+'</summary>'+lines.slice(1).join("")+'</details>':"")+'</div>';
+  }
   function nameBlock(c, r) {
     const p = r.pick, ch = r.choices || [];
     const open = S.showChoices.has(c.key);
@@ -4155,7 +4168,7 @@
         <div><a href="${esc(url)}" target="_blank" rel="noreferrer"><b>${esc(x.title)}</b></a>${x.studio?" — "+esc(x.studio):""}
         <div>${x.probable?`<strong class="mv-likely">${uiText("✓ Likely match ·", "✓ Correspondance probable ·")} </strong>`:""}${score}</div>
         <small>${esc(SRC_NAME[x.src]||x.src)}${x.date?" · "+esc(x.date):""}${!scene && x.duration?" · "+fmtLong(x.duration):""}</small>
-        ${reasons}</div>
+        ${castClues(x.castEvidence)}${reasons}</div>
         <div class="mv-line">
         ${compare?`<button class="mv-link" data-edition="${key}" data-compare="${i}" ${r.loadingExtra?"disabled":""}>${scene?uiText("Compare metadata", "Comparer les métadonnées"):uiText("Compare", "Comparer")}</button>`:""}
         ${linked && !active || scene && !c.group && !canCreate?"":`<button class="mv-btn mv-sm" data-usepick="${key}|${i}" ${canCreate?'data-create="1"':""} ${active||runActive()?"disabled":""}>${active?uiText("✓ Selected", "✓ Retenue"):canCreate?uiText("Create movie…", "Créer le film…"):uiText("Choose", "Choisir")}</button>`}
@@ -5638,7 +5651,7 @@
       const [tagId, d] = await Promise.all([chapterTag(false),
         // performers: another installed plugin's fetch hook fails on a
         // findScene answer without them (a userscript library)
-        gql(`query ($id: ID!) { findScene(id: $id) { id title performers { name } files { duration basename } groups { group { id name urls duration scene_count } scene_index }
+        gql(`query ($id: ID!) { findScene(id: $id) { id title performers { id name alias_list stash_ids { endpoint stash_id } } files { duration basename } groups { group { id name urls duration scene_count } scene_index }
           custom_fields scene_markers { id title seconds end_seconds primary_tag { id } tags { id } } } }`, { id })]);
       const s = d && d.findScene;
       if (CH.sceneId !== id) return false;
@@ -6794,6 +6807,8 @@
 .mv-sc-meta {margin:6px 0;padding:10px 12px;border-left:2px solid #618295;overflow-wrap:anywhere}
 .mv-sc-meta details {margin:6px 0;cursor:pointer}
 .mv-reason {display:block;margin-top:4px}
+.mv-cast-clues {font-size:.85em;overflow-wrap:anywhere;border-left:2px solid currentColor;padding-left:6px;margin:6px 0}
+.mv-cast-clues summary {cursor:pointer}
 .mv-weak {margin:10px 0}
 .mv-weak summary {cursor:pointer}
 .mv-choices .mv-probable {border-left:3px solid #65d8ac}

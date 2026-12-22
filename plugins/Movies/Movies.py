@@ -2032,6 +2032,7 @@ def search_site(st, src, title, ctx, notes):
             out.append({"src": "tpdb", "key": "tpdb:%s" % lc(x["slug"]), "url": "https://theporndb.net/movies/%s" % x["slug"],
                         "title": x.get("title") or "", "cover": x.get("poster") or x.get("image") or "", "studio": (x.get("site") or {}).get("name") or "",
                         "date": x.get("date") or "", "duration": parse_duration(x.get("duration")),
+                        "_credits":x.get("performers"), "_scenes":x.get("scenes"),
                         "versions": versions(x), "count": len(x.get("scenes") or []) or x.get("scene_count"),
                         "performers": [p.get("name") for p in x.get("performers") or [] if p and p.get("name")]})
         return out
@@ -2178,6 +2179,7 @@ def evidence_context(st, cand, title):
     ctx["folderYear"] = int(years[-1]) if years and years[-1] not in title else None
     ctx["folderStudio"] = None
     ctx["localCount"] = len(sc)
+    ctx["castRows"] = sc
     ctx["total"] = round(sum(dur_of(x) for x in sc), 3) if sc and all(len(x.get("files") or []) == 1 and dur_of(x)>0 for x in sc) else None
     if folder and norm(title):
         # Match only the full prefix immediately before the film title.
@@ -2201,6 +2203,63 @@ def versions(row):
     return sorted(d for d in values if d and 0<d<86400)
 
 
+def cast_evidence(item, ctx):
+    """Keep credits scoped to their source. A shared name cannot verify a cut."""
+    people = {}
+    for row in ctx.get("castRows", []):
+        for person in row.get("performers") or []:
+            name = person.get("name")
+            if not name:
+                continue
+            key = person.get("id") or norm(name)
+            info = people.setdefault(key, {"name":name, "aliases":set(), "ids":set(), "local":set()})
+            info["aliases"].update(norm(a) for a in person.get("alias_list") or [] if a)
+            info["ids"].update(str(x["stash_id"]).lower() for x in person.get("stash_ids") or []
+                               if x.get("stash_id") and (x.get("endpoint") or "").lower().rstrip("/") in
+                               ("https://theporndb.net/graphql","https://api.theporndb.net/graphql"))
+            if row.get("id"):
+                info["local"].add(str(row["id"]))
+    if not people:
+        for name in ctx.get("performers") or []:
+            people[norm(name)] = {"name":name,"aliases":set(),"ids":set(),"local":set()}
+    matches = {}
+    available = False
+    records = [(item.pop("_credits", None) or item.get("performers"), None)]
+    for scene in item.pop("_scenes", []) or []:
+        if isinstance(scene, dict):
+            records.append((scene.get("performers"), scene))
+    for credits, scene in records:
+        for credit in credits or []:
+            credit = credit if isinstance(credit, dict) else {"name":credit}
+            label = norm(credit.get("name"))
+            ids = {str(credit[k]).lower() for k in ("id","uuid","_id") if credit.get(k)} if item["src"].startswith("tpdb") else set()
+            if not label and not ids:
+                continue
+            available = True
+            hits = [k for k,p in people.items() if ids & p["ids"]]
+            via = "id"
+            if not hits and label:
+                hits = [k for k,p in people.items() if label==norm(p["name"]) or label in p["aliases"]]
+                if len(hits)==1:
+                    person = people[hits[0]]
+                    if ids and person["ids"] and ids.isdisjoint(person["ids"]):
+                        continue
+                    via = "name" if label==norm(person["name"]) else "alias"
+            if len(hits)!=1:
+                continue
+            k = hits[0]
+            person = people[k]
+            entry = matches.setdefault(k, {"name":person["name"], "local":sorted(person["local"]), "via":via, "scenes":[]})
+            if via=="id":
+                entry["via"]="id"
+            ref = scene if scene is not None else item if item["src"]=="tpdb_scene" else None
+            if ref is not None:
+                detail = {"title":ref.get("title") or "", "duration":parse_duration(ref.get("duration"))}
+                if detail not in entry["scenes"]:
+                    entry["scenes"].append(detail)
+    return {"known":len(people),"available":available,"matches":sorted(matches.values(),key=lambda p:(not p["scenes"],p["via"]!="id",p["name"]))}
+
+
 def rank_edition(title, item, ctx):
     base = title_score(title,item["title"])
     names = {norm(x) for x in ctx["studios"] if norm(x)}
@@ -2213,13 +2272,18 @@ def rank_edition(title, item, ctx):
     delta = round(abs(near-total),3) if near else None
     year = str(item.get("date") or "")[:4]
     years = [ctx["folderYear"]] if ctx["folderYear"] else ctx["years"]
-    cast = {norm(n) for n in ctx["performers"] if norm(n)}
-    other = {norm(n) for n in item.get("performers") or [] if norm(n)}
+    proof = cast_evidence(item,ctx)
+    item["castEvidence"] = proof
+    # Unknown DVD credits are neutral. A lone film-level name is weak evidence.
+    matched = proof["matches"]
+    cast_points = 10 * len(matched) / max(1,proof["known"])
+    if len(matched)==1 and not matched[0]["scenes"] and matched[0]["via"]!="id":
+        cast_points = min(4,cast_points)
     count = item.get("count")
     details = [ui_text("Exact title", "Titre exact") if base==1 else ui_text("Different title", "Titre différent")]
     points = {"title":round(35*base,2),"studio":25 if same else 0,
               "duration":20 if near and delta<=max(4,total*.01) else 10 if near and delta<=total*.03 else 0,
-              "cast":round(10*len(cast&other)/len(cast|other),2) if cast and other else 0,
+              "cast":round(cast_points,2),
               "year":5 if year.isdigit() and int(year) in years else 0,
               "structure":5 if count and count==ctx["localCount"] else 0}
     if known:
@@ -2230,8 +2294,6 @@ def rank_edition(title, item, ctx):
         details.append((label+ui_text(" · difference %.2f s (%s s / %s s)", " · écart de %.2f s (%s s / %s s)")%(delta,total,near)).replace(".",ui_text(".",",")))
     if year.isdigit() and years:
         details.append((ui_text("Same year", "Année identique") if points["year"] else ui_text("Different year", "Année différente"))+" · "+year+" / "+str(years[0]))
-    if cast and other:
-        details.append(ui_text("%d shared performer(s)", "%d interprète(s) en commun")%len(cast&other))
     if count:
         details.append(ui_text("Scenes · %s local / %s listed", "Scènes · %s locales / %s référencées")%(ctx["localCount"],count))
     if item["src"]=="tpdb_scene":
@@ -2255,7 +2317,7 @@ def scene_choices(st, title):
         out.append({"src":"tpdb_scene","key":"tpdb_scene:"+slug,"url":"https://theporndb.net/scenes/"+slug,
                     "title":row["title"],"studio":(row.get("site") or {}).get("name") or "",
                     "date":row.get("date") or "","cover":row.get("poster") or row.get("image") or "",
-                    "duration":parse_duration(row.get("duration")),"versions":versions(row),
+                    "duration":parse_duration(row.get("duration")),"versions":versions(row),"_credits":row.get("performers"),
                     "performers":[x["name"] for x in row.get("performers") or [] if x and x.get("name")]})
     return out
 
@@ -2333,6 +2395,19 @@ def name_search(st, cand, title, notes):
                 choices.extend(scene_choices(st,title))
             except Exception as exc:
                 notes.append("ThePornDB Scenes · recherche indisponible ("+type(exc).__name__+")")
+        # Only inspect shortlisted movie pages, never search by private cast names.
+        if context["performers"]:
+            for x in [c for c in choices if c["src"]=="tpdb" and not c.get("_scenes")][:3]:
+                slug=x["key"].partition(":")[2]
+                if not re.fullmatch(r"[a-z0-9_-]+",slug):
+                    continue
+                try:
+                    movie=st.tpdb("/movies/"+slug)
+                except (RuntimeError, OSError, ValueError):
+                    continue
+                if isinstance(movie,dict) and lc(movie.get("slug"))==slug:
+                    x["_scenes"]=movie.get("scenes")
+                    x["_credits"]=movie.get("performers") or x.get("_credits")
         choices=list({x["key"]:rank_edition(title,x,context) for x in choices}.values())
         choices.sort(key=lambda x:(x["weak"],-x["score"],x["src"]=="tpdb_scene"))
         if use and (not choices or use["key"]!=choices[0]["key"] or not choices[0]["probable"]
@@ -3159,7 +3234,7 @@ SCAN_FINDERS = [
     {"duration": {"value": FULL_SEC, "modifier": "GREATER_THAN"}},
 ]
 SCAN_SCENE = """id title date director studio { id name } urls files { basename duration path } groups { group { id name } scene_index }
-    stash_ids { endpoint stash_id } performers { name }"""
+    stash_ids { endpoint stash_id } performers { id name alias_list stash_ids { endpoint stash_id } }"""
 SCAN_TASK = "Scan for movies"
 
 
@@ -3296,7 +3371,7 @@ def cand_payload(c, pick=None):
         s = x["scene"]
         return {"id": x["id"], "n": x["n"], "urls": s.get("urls") or [], "stash_ids": s.get("stash_ids") or [],
                 "studio": {"name": s["studio"]["name"]} if s.get("studio") else None, "date": s.get("date") or "",
-                "performers": [{"name": p.get("name")} for p in s.get("performers") or []],
+                "performers": [{k:p.get(k) for k in ("id","name","alias_list","stash_ids")} for p in s.get("performers") or []],
                 "files": [{"duration": f.get("duration"), "basename": f.get("basename"), "folder":parent_name(f)} for f in s.get("files") or []]}
     g = c.get("group")
     return {"key": c["key"], "title": c["title"], "links": c["links"], "pick": pick or None,
