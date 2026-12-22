@@ -3955,10 +3955,9 @@
   function reviewPanel(c, r, rows, order) {
     const url = editionLink(c, r);
     const v = reviews.get(reviewKey(c, r));
-    const button = '<button class="mv-btn mv-sm" data-act="edition-review" data-key="' + esc(c.key) + '"' +
-      (v?.busy ? " disabled" : "") + '>' + (v?.busy ? uiText("Checking…", "Vérification…") : uiText("Check scenes and covers", "Vérifier scènes et jaquettes")) + '</button>';
-    if (!v || v.busy) return button;
-    if (v.error) return button + '<div class="mv-note">' + esc(v.error) + '</div>';
+    if (!v) return "";
+    if (v.busy) return '<span role="status">'+uiText("Checking…", "Vérification…")+'</span>';
+    if (v.error) return '<div class="mv-note">'+esc(v.error)+'</div>';
     const side = (name) => {
       const dims = v.covers[name];
       return !dims ? uiText("not provided", "non fourni") : dims.length ? dims.join(" × ") + " px" : uiText("unverified link", "lien non vérifié");
@@ -3979,7 +3978,7 @@
       return `<span>${uiText("Scene", "Scène")} ` + esc(String(order.get(x.id) || x.n || x.id)) + "</span><span>" +
         (detail || (hint ? esc(v.hypothesis.name) + uiText(" · inferred, needs confirmation", " · par déduction, à confirmer") : uiText("No exact fingerprint", "Aucune empreinte exacte"))) + sceneInfo(c,v,String(x.id)) + castButtons(c, v, String(x.id)) + "</span>";
     }).join("");
-    return button + '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? uiText(" · Unavailable ", " · Indisponible ") + esc(v.failed.join(", ")) : "") +
+    return '<div class="mv-note">' + info + (art ? "<br>" + art : "") + (v.failed.length ? uiText(" · Unavailable ", " · Indisponible ") + esc(v.failed.join(", ")) : "") +
       '</div><div class="mv-facts">' + lines + `</div><div class="mv-note">${uiText("Confirm metadata and actresses separately. Undo only affects actress links.", "Validation séparée pour les métadonnées et les actrices. L’annulation concerne uniquement les associations d’actrices.")}</div>`;
   }
   function candDetail(c, r) {
@@ -4157,10 +4156,14 @@
     const linked=c.links.length>0 && !!(r.movie || r.scraped);
     const label=p?.none?uiText("No match selected", "Aucune proposition retenue"):p?(p.auto?uiText("Automatic suggestion", "Proposition automatique"):uiText("Selected edition", "Édition retenue"))+" · "+p.title:ch.length?uiText("Compare editions", "Comparer les éditions"):"";
     const head=label?`<div class="mv-line"><b>${esc(label)}</b>${p && ch.length?`<button class="mv-link" data-notit="${esc(c.key)}">${open?uiText("Hide editions", "Masquer les éditions"):uiText("Compare editions", "Comparer les éditions")}</button>`:""}</div>`:"";
+    const cmp=reviews.get(reviewKey(c,r))?.comparison;
+    const verifiedFor=x=>cmp && cmp.url===x.url && cmp.verified===c.scenes.length && cmp.common===cmp.expected && !cmp.extra;
+    // The same percentage controls both the card and the collapsed list, even for cached records.
+    const percent=x=>Number.isFinite(x.score)?Math.min(100,Math.round((x.score*100+(verifiedFor(x)?10-(x.points?.cast||0):0))*100)/100):null;
+    const isWeak=x=>percent(x)!==null && percent(x)<40;
     const card=(x,i)=>{
       const scene=x.src==="tpdb_scene", key=esc(c.key);
-      const cmp=reviews.get(reviewKey(c,r))?.comparison;
-      const verified=cmp && cmp.url===x.url && cmp.verified===c.scenes.length && cmp.common===cmp.expected && !cmp.extra;
+      const verified=verifiedFor(x);
       const reasons=(x.evidence||[editionEvidence(c,x)]).map(v=>{
         if(verified && /^(Correspondance individuelle|Check individual scene matches)/.test(v)) v="✓ "+cmp.verified+uiText(" scenes with both fingerprints · ", " scènes à double empreinte · ")+cmp.common+"/"+cmp.expected+uiText(" performers", " interprètes");
         const warn=/différent|à vérifier|^0 interprète|different|to check|^0 shared|^check /i.test(v);
@@ -4168,7 +4171,7 @@
       }).join("");
       const canCreate=scene && !linked && !c.group && c.scenes.length>1;
       const url=/^https?:\/\//i.test(x.url)?x.url:"";
-      const active=p?.url===x.url || c.links.some(l=>l.url===url), score=Number.isFinite(x.score)?Math.round(x.score*100+(verified?10-(x.points?.cast||0):0))+" %":"";
+      const active=p?.url===x.url || c.links.some(l=>l.url===url), score=percent(x)===null?"":(isWeak(x)&&percent(x)>=39.5?percent(x):Math.round(percent(x)))+" %";
       const compare=!active && (scene || movieKeyOf(x.url));
       return `<article class="mv-choice ${x.probable?"mv-probable":""}"><div class="mv-cov">${x.cover?`<img src="${esc(x.cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:ic("film")}</div>
         <div><a href="${esc(url)}" target="_blank" rel="noreferrer"><b>${esc(x.title)}</b></a>${x.studio?" — "+esc(x.studio):""}
@@ -4180,8 +4183,8 @@
         ${linked && !active || scene && !c.group && !canCreate?"":`<button class="mv-btn mv-sm" data-usepick="${key}|${i}" ${canCreate?'data-create="1"':""} ${active||runActive()?"disabled":""}>${active?uiText("✓ Selected", "✓ Retenue"):canCreate?uiText("Create movie…", "Créer le film…"):uiText("Choose", "Choisir")}</button>`}
         ${!active?`<button class="mv-link" data-edition="${key}" data-ignore="${i}">${uiText("Ignore", "Ignorer")}</button>`:""}</div></article>`;
     };
-    const grid=weak=>ch.map((x,i)=>!!x.weak===weak && !r.hidden?.has(i)?card(x,i):"").join("");
-    const n=ch.filter((x,i)=>x.weak && !r.hidden?.has(i)).length;
+    const grid=weak=>ch.map((x,i)=>isWeak(x)===weak && !r.hidden?.has(i)?card(x,i):"").join("");
+    const n=ch.filter((x,i)=>isWeak(x) && !r.hidden?.has(i)).length;
     const list=ch.length && (open || !p)?`<div class="mv-choices">${grid(false)}</div>
       ${n?`<details class="mv-weak"><summary>${uiText("Weak matches (", "Correspondances faibles (")}${n})</summary><div class="mv-choices">${grid(true)}</div></details>`:""}
       ${r.hidden?.size?`<button class="mv-link" data-edition="${esc(c.key)}" data-restore="1">${uiText("Show ignored editions (", "Réafficher les éditions ignorées (")}${r.hidden.size})</button>`:""}
@@ -4927,13 +4930,6 @@
       setupClosed=true;
       try { localStorage.setItem(setupFlag,"1"); } catch {}
       render();return;
-    }
-    if (d.act === "edition-review") {
-      const g = d.key.startsWith("g:") && groupById(d.key.slice(2));
-      const c = g ? groupCand(g) : candOf(d.key), r = g ? {} : S.look.get(d.key);
-      if (!c || !r) return;
-      runReview(c,r);
-      return;
     }
     if (d.relook) {
       const c = candOf(d.relook);

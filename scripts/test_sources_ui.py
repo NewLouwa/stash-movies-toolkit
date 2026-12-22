@@ -31,7 +31,7 @@ with sync_playwright() as pw:
       const c=S.cands[0]; S.open.add(c.key);
       const x={title:"Orbite",studio:"Studio Alpha",date:"2025-01-01",src:"tpdb_scene",url:"https://theporndb.net/scenes/orbite",score:.8,probable:true,
         evidence:["Titre exact","Studio reconnu depuis le dossier","Durée cumulée compatible · écart de 3,78 s","Année différente · 2025 / 2026","Correspondance individuelle des scènes à vérifier"]};
-      S.look.set(c.key,{state:"ok",choices:[{...x,title:"Orbite B",weak:true,probable:false,url:"https://theporndb.net/scenes/b"},x]});
+      S.look.set(c.key,{state:"ok",choices:[{...x,title:"Orbite B",score:.3999,weak:false,probable:false,url:"https://theporndb.net/scenes/b"},x]});
       S.groups=[{id:"88",name:"Orbite II",scenes:[{id:"99"}]}];
       let marked=[];
       window.fetch=async(u,o)=>{
@@ -60,6 +60,12 @@ with sync_playwright() as pw:
       };
       render();
     }""")
+    assert not page.locator('[data-act="edition-review"]').count()
+    assert "39.99 %" in page.locator(".mv-weak").text_content()
+    page.evaluate("""()=>{const {S,render}=demo;const x=S.look.get(S.cands[0].key).choices[0];x.score=.40;x.weak=true;render()}""")
+    assert not page.locator(".mv-weak").count()
+    assert "40 %" in page.locator(".mv-choices").first.inner_text()
+    page.evaluate("""()=>{const {S,render}=demo;S.look.get(S.cands[0].key).choices[0].score=.3999;render()}""")
     page.on("pageerror", lambda e: print(str(e)))
     page.click("[data-mark=yes]")
     page.wait_for_selector("[data-open]",state="detached")

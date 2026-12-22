@@ -2370,9 +2370,9 @@ def rank_edition(title, item, ctx):
     score=sum(points.values())
     if base<.9 and known and not same:
         score*=.25
-    weak=score<55 or (known and not same) or base<.75
+    weak=round(score/100,4)<.40
     item.update(score=round(score/100,4),base=base,points=points,evidence=details,weak=weak,
-                probable=score>=75 and not weak and base>=.9 and not partial and not independent,delta=delta)
+                probable=score>=75 and (not known or same) and base>=.9 and not partial and not independent,delta=delta)
     return item
 
 

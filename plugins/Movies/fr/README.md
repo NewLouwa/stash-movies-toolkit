@@ -31,7 +31,7 @@ Le plugin recherche les noms, alias, variantes de domaine et identifiants distan
 
 ## Vérifier et enrichir les scènes
 
-Ouvre une proposition probable de TPDB Scènes avec 2 à 12 fichiers pour lancer le contrôle à l’ouverture individuelle. Pour les autres résultats, les films existants et l’audit, utilise **Vérifier scènes et jaquettes** (jusqu’à 100 scènes).
+Ouvre une proposition probable de TPDB Scènes avec 2 à 12 fichiers pour lancer le contrôle automatique. Seuls les scores inférieurs à 40 % sont rangés dans **Correspondances faibles**. Vérifie les écarts de titre et de studio avant de choisir une édition.
 
 Le contrôle compare les empreintes exactes OSHASH et PHASH, avec une tolérance de deux secondes par empreinte. Une double correspondance permet de chercher une édition complémentaire sur TPDB. Le titre, le studio et la distribution doivent concorder, ainsi que les dates lorsqu’elles sont présentes des deux côtés. Les résultats ambigus sont écartés. La durée d’une autre édition reste indicative. Si toutes les scènes sont confirmées et leur distribution cumulée correspond exactement au film, le score affiché reçoit les 10 points de distribution, sans les compter deux fois.
 

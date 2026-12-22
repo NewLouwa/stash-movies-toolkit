@@ -17,7 +17,11 @@ def score(**kw):
     return m["rank_edition"]("Orbit",dict(row,**kw),ctx)
 assert score()["score"]==.8 and score()["delta"]==3.78 and score()["probable"]
 assert score(title="Orbit North",studio="Studio Beta")["score"]<.15
-assert score(studio="Different")["weak"]
+conflict = score(studio="Different")
+assert not conflict["weak"] and not conflict["probable"]
+assert score(studio="Different", versions=[], date="")["weak"]
+boundary = score(studio="Different", versions=[], date="2026")
+assert boundary["score"]==.4 and not boundary["weak"]
 ctx["performers"]=["Alex"]
 assert score(date="2026",performers=["Alex"],count=3)["score"]==1
 cand["scenes"][0]["files"].append({"duration":1200})

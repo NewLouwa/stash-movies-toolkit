@@ -31,7 +31,7 @@ Movies Toolkit reuses existing studios by name, alias, domain label or unique re
 
 ## Verify and enrich scenes
 
-Opening a likely TPDB Scenes match with two to twelve files starts a check. For other matches and existing groups, use **Check scenes and covers** for up to 100 scenes.
+Opening a likely TPDB Scenes match with two to twelve files starts a check. Only scores below 40% appear under **Weak matches**. Review studio and title warnings before choosing an edition.
 
 The plugin checks OSHash and pHash with a two-second duration tolerance. When both match, it can look for another TPDB release using title, studio, cast and dates when present on both records. Ambiguous releases are skipped. Alternate runtimes are shown for comparison. If every scene is verified and the combined cast matches exactly, the cast score reaches ten points without double counting.
 
