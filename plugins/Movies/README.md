@@ -245,3 +245,7 @@ with, read-only: the server part (its
 version, and whether it answers), ThePornDB (whether a key is set and
 whose; the key is never shown), Adult Empire, IAFD and data18, and the
 movie scrapers your Stash has with the sites each one reads.
+
+## Long files and missing covers
+
+Use **Search again** to refresh a previous result. A long runtime alone does not establish a complete movie. Check the published runtime, cast and edition before grouping a likely excerpt. A matching fingerprint duration alone is insufficient. Search also tries spelling variants and, when available, the release year on IAFD. Confirm suggestions found after removing a performer prefix. If Stash rejects a cover as a non-image, only that side is skipped.

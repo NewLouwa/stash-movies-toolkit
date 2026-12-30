@@ -64,3 +64,7 @@ Fork MIT de Movies Toolkit par allisless0. Voir LICENSE.
 
 
 [Référence historique en anglais](../README.md#setup)
+
+## Fichiers longs et jaquettes absentes
+
+Utilisez **Relancer la recherche** pour actualiser une ancienne fiche. La durée seule ne suffit pas à reconnaître un film complet. Vérifiez la durée publiée, les interprètes et l’édition avant de classer un extrait probable. Une durée d’empreinte concordante ne suffit pas. La recherche essaie aussi les variantes orthographiques et, si possible, l’année de sortie sur IAFD. Confirmez les résultats trouvés après retrait du nom d’un interprète. Si Stash refuse le format d’une jaquette, seul le côté concerné est ignoré.

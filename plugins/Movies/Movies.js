@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "3.0.0";
+  const PLUGIN_VERSION = "3.0.1";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
@@ -3569,7 +3569,7 @@
     return `<span class="mv-st" style="--c:var(--${txCol(col)})">${label}${pct}</span>`;
   }
   const FILTERS = () => [["all", uiText("To review", "À traiter")], ["ready", uiText("Ready", "Prêt")], ["pick", uiText("Needs a pick", "À départager")], ["notfound", uiText("Not found", "Introuvable")], ["todo", uiText("Not scanned", "Non analysé")],
-    ["add", uiText("Adds to a movie", "Ajout à un film")], ["full", uiText("Whole movies", "Films complets")]];
+    ["add", uiText("Adds to a movie", "Ajout à un film")], ["full", uiText("Long files", "Fichiers longs")]];
   function hitFor(c, f) {
     if (f === "all") return true;
     if (f === "ready" || f === "todo") return pileOf(statusOf(c)) === f;
@@ -3878,12 +3878,14 @@
     const st = candidateState(c), open = S.open.has(c.key), r = S.look.get(c.key);
     const on = ticked(c);
     const full = c.scenes.find((x) => durOf(x.scene) >= FULL_SEC);
+    const editions=(r?.choices||[]).filter(x=>x.src!=="tpdb_scene" && x.base>=.9 && x.duration);
+    const excerpt=editions.some(x=>x.likelyExcerpt) && !editions.some(x=>Math.abs(durOf(full?.scene||{})-x.duration)<=x.duration*.05);
     const preview=r?.state==="ok"?editionData(c,r).d:null;
     const cover=preview?.front_image==="1"?null:preview?.front_image;
     const name=preview?.name||c.title;
     const total = r && r.state === "ok" && r.movie && r.movie.scenes.length;
     const sub = [total && total >= c.scenes.length ? `${fmtN(c.scenes.length)} of ${fmtN(total)} scenes` : plural(c.scenes.length, "scene"),
-      full ? `${uiText("full-movie file,", "film complet,")} ${fmtLong(durOf(full.scene))}` : "", c.studios.slice(0, 2).join(", "),
+      full ? `${excerpt?uiText("likely excerpt,", "extrait probable,"):uiText("long file to check,", "fichier long à vérifier,")} ${fmtLong(durOf(full.scene))}` : "", c.studios.slice(0, 2).join(", "),
       preview?.date ? String(preview.date).slice(0, 4) : ""].filter(Boolean).map(esc).join(" · ");
     return `<div class="mv-card mv-cand${on ? "" : " off"}">
       <div class="mv-crow" data-open="${esc(c.key)}">

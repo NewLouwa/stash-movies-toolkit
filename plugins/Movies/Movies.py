@@ -34,7 +34,7 @@ PLUGIN_ID = "MoviesToolkit"
 # The page asks for it (ping) and says "update the server part" when this
 # copy is older than the page: Stash can serve a new page with an old .py
 # (Scenes Toolkit's handshake; validate.sh checks .yml, .py and .js agree).
-PLUGIN_VERSION = "3.0.0"
+PLUGIN_VERSION = "3.0.1"
 # What this plugin keeps in Suite Data's store when that plugin is
 # installed (Stash.sd_read); everything else stays in the plugin config.
 DATA_KEYS = ["log", "sceneDefaults", "run", "runStop", "runJob"]
@@ -612,7 +612,23 @@ def review_edition(st, args):
     return report
 
 
+def spelling_variants(title):
+    # Bound expansion to known compounds and visible word boundaries.
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", title)
+    spaced = re.sub(r"(?i)\bout[ -]?numbered\b", "Out Numbered", spaced)
+    joined = re.sub(r"(?i)\bout[ -]numbered\b", "Outnumbered", spaced)
+    hyphen = re.sub(r"(?<=\w)-(?=\w)", " ", spaced)
+    return list(dict.fromkeys([title, spaced, joined, hyphen]))
+
+
 def volume_queries(title):
+    queries = []
+    for spelling in spelling_variants(title):
+        queries.extend(base_queries(spelling))
+    return list(dict.fromkeys(queries))
+
+
+def base_queries(title):
     title = DISC_SUFFIX.sub("", title).strip()
     match = re.search(r"\s+(?:(?:vol(?:ume)?|part|pt|no|episode|ep|chapter)\.?\s*)?#?\s*(\d+|[ivxl]+)$", title, re.I)
     if not match or title_norm(title)["vol"] is None:
@@ -810,6 +826,8 @@ def _adopt(x, y):
 
 
 def title_score(a, b):
+    if isinstance(a, str) and isinstance(b, str):
+        a, b = (re.sub(r"(?i)\bout[ -]?numbered\b", "Outnumbered", t) for t in (a, b))
     A = title_norm(a) if isinstance(a, str) else a
     B = title_norm(b) if isinstance(b, str) else b
     B = _adopt(A, B)
@@ -2251,6 +2269,9 @@ def cast_evidence(item, ctx):
             credit = credit if isinstance(credit, dict) else {"name":credit}
             label = norm(credit.get("name"))
             ids = {str(credit[k]).lower() for k in ("id","uuid","_id") if credit.get(k)} if item["src"].startswith("tpdb") else set()
+            if item["src"].startswith("tpdb") and isinstance(credit.get("parent"), dict):
+                # REST credits have a site-specific UUID and a canonical Stash-Box UUID.
+                ids.update(str(credit["parent"][k]).lower() for k in ("id","uuid") if credit["parent"].get(k))
             if not label and not ids:
                 continue
             available = True
@@ -2339,6 +2360,12 @@ def rank_edition(title, item, ctx):
     partial = bool(aligned and item["src"]=="tpdb" and near and total<near*.9)
     # Unknown DVD credits are neutral. A lone film-level name is weak evidence.
     matched = proof["matches"]
+    excerpt = bool(ctx["localCount"] == 1 and total and total >= FULL_SEC
+                   and item["src"] != "tpdb_scene" and base >= .9
+                   and item.get("duration") and total < item["duration"] * .8
+                   and (aligned or len(matched) >= 2))
+    item["likelyExcerpt"] = excerpt
+    partial = partial or excerpt
     cast_points = 10 * len(matched) / max(1,proof["known"])
     if len(matched)==1 and not matched[0]["scenes"] and matched[0]["via"]!="id":
         cast_points = min(4,cast_points)
@@ -2355,9 +2382,9 @@ def rank_edition(title, item, ctx):
         details.append((ui_text("Studio identified from folder", "Studio reconnu depuis le dossier") if ctx["folderStudio"] and norm(ctx["folderStudio"])==studio else ui_text("Same studio", "Studio identique")) if same else ui_text("Different studio · expected ", "Studio différent · attendu ") + ", ".join(ctx["studios"]))
     if independent:
         details.append(ui_text("StashDB scene · DVD link to check","Scène StashDB · lien au DVD à vérifier"))
-    if partial:
+    if partial and aligned:
         details.append(ui_text("Partial DVD · %d of %d local scenes aligned","DVD partiel · %d scène(s) locale(s) sur %d concordent")%(aligned,ctx["localCount"]))
-    elif near:
+    elif near and not excerpt:
         label = ui_text("Combined duration", "Durée cumulée") if ctx["localCount"]>1 else ui_text("Local duration", "Durée locale")
         label += ui_text(" matches", " compatible") if delta<=max(4,total*.01) else ui_text(" to check", " à vérifier")
         details.append((label+ui_text(" · difference %.2f s (%s s / %s s)", " · écart de %.2f s (%s s / %s s)")%(delta,total,near)).replace(".",ui_text(".",",")))
@@ -2367,6 +2394,12 @@ def rank_edition(title, item, ctx):
         details.append(ui_text("Scenes · %s local / %s listed", "Scènes · %s locales / %s référencées")%(ctx["localCount"],count))
     if item["src"]=="tpdb_scene":
         details.append(ui_text("Check individual scene matches", "Correspondance individuelle des scènes à vérifier"))
+    if excerpt:
+        points["duration"] = 0
+        details.append(ui_text("Likely excerpt · shared cast · local / published: ", "Extrait probable · distribution commune · fichier / film : ")
+                       + "%d / %d s" % (total, item["duration"]))
+        if near != item["duration"]:
+            details.append(ui_text("Fingerprint duration only · verify the cut", "Durée d’empreinte uniquement · vérifier le montage"))
     score=sum(points.values())
     if base<.9 and known and not same:
         score*=.25
@@ -2410,7 +2443,62 @@ def scene_supplement(st,cand,pick):
             "front":row.get("poster") or row.get("image") or "","back":"","scenes":[],"markers":[]}
 
 
+def iafd_by_year(st, cand, title):
+    """Use a unique release year, never send a local path or accept a search URL."""
+    years = {y for row in cand.get("scenes") or [] for f in row.get("files") or []
+             for y in re.findall(r"(?<!\d)(?:19|20)\d\d(?!\d)", f.get("basename") or "")}
+    if not years:
+        years = {str(y) for y in context_of(cand)["years"]}
+    if len(years) != 1 or not 2 <= len(title) <= 150:
+        return None
+    year = years.pop()
+    url = "https://www.iafd.com/title.rme/title=%s/year=%s" % (urllib.parse.quote_plus(title.lower()), year)
+    if not st.scraper_for(url):
+        return None
+    record = st.scrape_group(url) or {}
+    if norm(record.get("name")) != norm(title) or str(record.get("date"))[:4] != year:
+        return None
+    for target in record.get("urls") or []:
+        if re.fullmatch(r"https://(?:www\.)?iafd\.com/title\.rme/id=[a-fA-F0-9-]{36}", target):
+            return dict(movie_key_of(target), title=record["name"], date=record["date"], cover="",
+                        studio=(record.get("studio") or {}).get("name") or "",
+                        duration=parse_duration(record.get("duration")))
+
+
 def name_search(st, cand, title, notes):
+    prefix, sep, rest = title.partition(" - ")
+    known = norm(prefix) in {norm(x) for x in context_of(cand)["performers"]}
+    # Strip a credited name first to avoid irrelevant searches and accidental auto-picks.
+    if sep and known and len(rest.strip()) >= 2:
+        _, choices, sites = edition_search(st, cand, rest.strip(), notes)
+        choices = [x for x in choices if x.get("src") != "tpdb_scene" or norm(x["title"]) == norm(rest)
+                   or x.get("castEvidence", {}).get("matches")]
+        if choices:
+            notes.append(ui_text("Searched without the performer prefix. Check the edition.",
+                                 "Recherche sans le nom de l’interprète. Vérifiez l’édition."))
+            return None, choices, sites
+    use, choices, sites = edition_search(st, cand, title, notes)
+    if sep and rest:
+        choices = [x for x in choices if x.get("src") != "tpdb_scene"
+                   or norm(x["title"]) in {norm(title), norm(rest)}
+                   or x.get("castEvidence", {}).get("matches")]
+    if use or not sep or len(rest.strip()) < 2 or norm(prefix) in {norm(x) for x in context_of(cand)["studios"]}:
+        return use, choices, sites
+    # A filename can start with a performer. Keep the volume and require a manual pick.
+    if choices or known:
+        return use, choices, sites
+    _, extra, tried = edition_search(st, cand, rest.strip(), notes)
+    # Never suggest an unrelated scene on a fuzzy title after dropping the prefix.
+    extra = [x for x in extra if x.get("src") != "tpdb_scene" or norm(x["title"]) == norm(rest)
+             or x.get("castEvidence", {}).get("matches")]
+    if extra:
+        notes.append(ui_text("Also searched without the prefix. Check the edition.", "Recherche aussi sans le préfixe. Vérifiez l’édition."))
+        choices = list({x["key"]: x for x in extra + choices}.values())
+        choices.sort(key=lambda x: (x.get("weak", False), -x["score"]))
+    return None, choices, list(dict.fromkeys(sites + tried))
+
+
+def edition_search(st, cand, title, notes):
     ctx = context_of(cand)
     # Keep the original grouping key. Split only known studio prefixes.
     prefix, sep, rest = title.partition(" - ")
@@ -2477,6 +2565,14 @@ def name_search(st, cand, title, notes):
                 if isinstance(movie,dict) and lc(movie.get("slug"))==slug:
                     x["_scenes"]=movie.get("scenes")
                     x["_credits"]=movie.get("performers") or x.get("_credits")
+        if not any(x["src"] != "tpdb_scene" or norm(x["title"]) == norm(title) for x in choices):
+            try:
+                entry = iafd_by_year(st, cand, title)
+                if entry:
+                    sites.append("iafd")
+                    choices.append(entry)
+            except (RuntimeError, ValueError, OSError, TypeError):
+                notes.append(ui_text("IAFD unavailable", "IAFD indisponible"))
         choices=list({x["key"]:rank_edition(title,x,context) for x in choices}.values())
         choices.sort(key=lambda x:(x["weak"],-x["score"],x["src"]=="tpdb_scene"))
         if use and (not choices or use["key"]!=choices[0]["key"] or not choices[0]["probable"]
@@ -2929,6 +3025,26 @@ def guarded_apply(st, job, opts, batch_id):
         return apply_movie(st, dict(job, look=look), opts, batch_id)
 
 
+def save_group(st, query, fields, notes):
+    data = dict(fields)
+    while True:
+        try:
+            return st.q(query, {"i": data})
+        except RuntimeError as err:
+            # Retry only explicit image rejection. A timeout may already have committed.
+            match = re.match(r"processing (front|back) image: unsupported image content type\b", str(err), re.I)
+            if not match:
+                raise
+            side = match[1].lower()
+            key = side + "_image"
+            if not data.get(key):
+                raise
+            data = {k:v for k,v in data.items() if k != key}
+            notes.append(ui_text("Invalid " + side + " cover skipped", "Jaquette ignorée · " + ("recto" if side == "front" else "verso")))
+            if set(data) == {"id"}:
+                return {}
+
+
 def apply_movie(st, job, opts, batch_id):
     """Make (or fill in) one movie and put its scenes in it. Every change is
     logged in the batch before it is made."""
@@ -2984,6 +3100,7 @@ def apply_movie(st, job, opts, batch_id):
     fresh = st.scenes([x["id"] for x in cand["scenes"]])
     gid = job.get("group_id")
     made = False
+    notes = []
     if gid:
         g = st.group(gid)
         if not g:
@@ -2995,7 +3112,7 @@ def apply_movie(st, job, opts, batch_id):
         log_into(st, batch_id, lambda b: dict(b, groups=b["groups"] + [{"id": gid, "made": False, "before": gb,
                                                                          "after": dict((k, up[k]) for k in gb)}]))
         if up:
-            st.q("mutation ($i: GroupUpdateInput!) { groupUpdate(input: $i) { id } }", {"i": dict(up, id=gid)})
+            save_group(st, "mutation ($i: GroupUpdateInput!) { groupUpdate(input: $i) { id } }", dict(up, id=gid), notes)
         gstudio = str(g["studio"]["id"]) if g.get("studio") else None
     else:
         inp = {"name": d["name"] or cand.get("title") or "Untitled movie", "urls": d["urls"]}
@@ -3008,14 +3125,14 @@ def apply_movie(st, job, opts, batch_id):
             inp["studio_id"] = d["studio_id"]
         if d.get("tag_ids"):
             inp["tag_ids"] = d["tag_ids"]
-        gid = str(st.q("mutation ($i: GroupCreateInput!) { groupCreate(input: $i) { id } }", {"i": inp})["groupCreate"]["id"])
+        gid = str(save_group(st, "mutation ($i: GroupCreateInput!) { groupCreate(input: $i) { id } }", inp, notes)["groupCreate"]["id"])
         made = True
         # 1.10.0 (audit 2026-12-10, D7): a movie History could not take in is deleted again
         log_into(st, batch_id, lambda b: dict(b, groups=b["groups"] + [{"id": gid, "made": True, "name": inp["name"]}]),
                  undo=lambda: st.q("mutation ($i: GroupDestroyInput!) { groupDestroy(input: $i) }", {"i": {"id": gid}}))
         gstudio = None
     endpoint = st.setup()["endpoint"]
-    ups, log, scraped_n, notes = [], [], 0, []
+    ups, log, scraped_n = [], [], 0
     if studio_pending:
         notes.append(ui_text("Studio left for review · ", "Studio à vérifier · ")+d["studio_name"])
     if d.get("parked_tags"):

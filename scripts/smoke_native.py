@@ -52,3 +52,18 @@ if __name__ == "__main__":
     assert not plugins()
     run("install", "v2", "MoviesToolkit")
     verify()
+
+
+    # Exercise the installed Python client against a real Stash validation error.
+    import runpy
+    module = runpy.run_path(str(next(Path("/tmp/plugins").rglob("Movies.py"))))
+    bad = Path("v2/unavailable.html")
+    bad.write_text("<html>Unavailable</html>")
+    client = module["Stash"]({})
+    notes = []
+    data = {"name":"Fixture 5", "synopsis":"Must survive",
+            "back_image":"http://127.0.0.1:8811/v2/unavailable.html"}
+    module["save_group"](client, "mutation($i:GroupCreateInput!){groupCreate(input:$i){id}}", data, notes)
+    groups = q("{findGroups{count groups{name synopsis}}}")["findGroups"]
+    assert notes and groups == {"count":1,"groups":[{"name":"Fixture 5","synopsis":"Must survive"}]}, groups
+    print("HTML back cover skipped, exactly one group, synopsis preserved")

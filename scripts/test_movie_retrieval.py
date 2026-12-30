@@ -52,6 +52,50 @@ class Retrieval(unittest.TestCase):
         self.assertEqual(len(M["tpdb_movie_rows"](st, "Pirates")), 15)
         self.assertEqual(len(st.calls), 2)
 
+    def test_compound_and_volume(self):
+        self.assertIn("Out Numbered Rangers 7", M["volume_queries"]("Outnumbered Rangers 7"))
+        self.assertIn("Blue Water 3", M["volume_queries"]("BlueWater 3"))
+        self.assertIn("Blue Water 3", M["volume_queries"]("Blue-Water 3"))
+        self.assertEqual(M["title_score"]("Outnumbered Rangers 7", "Out Numbered Rangers #7"), 1)
+        self.assertEqual(M["title_score"]("Outnumbered Rangers 7", "Out Numbered Rangers #8"), 0)
+
+    def test_rejected_back_cover(self):
+        from unittest.mock import Mock
+        st = Mock()
+        st.q.side_effect = [RuntimeError('processing back image: unsupported image content type "text/html; charset=utf-8"'), {"groupCreate":{"id":"1"}}]
+        notes = []
+        data = dict(name="Test", front_image="good", back_image="html")
+        M["save_group"](st, "create", data, notes)
+        self.assertEqual(st.q.call_args.args[1]["i"], dict(name="Test", front_image="good"))
+        self.assertTrue(notes)
+        st.q.side_effect = RuntimeError("timeout")
+        with self.assertRaises(RuntimeError):
+            M["save_group"](st, "create", data, notes)
+        self.assertEqual(st.q.call_count, 3)
+
+    def test_long_excerpt(self):
+        cast = [dict(name="Person "+n, stash_ids=[dict(endpoint="https://theporndb.net/graphql",stash_id=n)]) for n in "ABC"]
+        ctx = dict(studios=[], years=[],folderYear=None, total=4800, localCount=1, castRows=[dict(id="1",performers=cast)])
+        def candidate(length):
+            return dict(src="tpdb",title="Out Numbered Rangers 7",duration=length,versions=[4805,length],
+                        _credits=[dict(name=p["name"],id="other",parent=dict(id=p["name"][-1])) for p in cast])
+        result=M["rank_edition"]("Outnumbered Rangers 7",candidate(9100),ctx)
+        self.assertEqual(len(result["castEvidence"]["matches"]),3)
+        self.assertTrue(result["likelyExcerpt"])
+        self.assertFalse(result["probable"])
+        self.assertFalse(M["rank_edition"]("Outnumbered Rangers 7",candidate(4805),ctx)["likelyExcerpt"])
+
+    def test_year_fallback(self):
+        from unittest.mock import Mock
+        st = Mock()
+        url = "https://www.iafd.com/title.rme/id=12345678-1234-1234-1234-123456789abc"
+        st.scrape_group.return_value = dict(name="Test Film",date="1995-01-01",urls=[url])
+        cand = dict(scenes=[dict(files=[dict(basename="Film (1995).mp4")])])
+        self.assertEqual(M["iafd_by_year"](st,cand,"Test Film")["url"],url)
+        self.assertIsNone(M["iafd_by_year"](st,cand,"Different Film"))
+        st.scrape_group.return_value["date"] = "1997-01-01"
+        self.assertIsNone(M["iafd_by_year"](st,cand,"Test Film"))
+
     def test_limit(self):
         st = Provider()
         st.tpdb = lambda path: st.calls.append(path) or [
