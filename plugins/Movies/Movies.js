@@ -29,7 +29,7 @@
   // The server part (Movies.py) says its version in ping; one older than
   // SERVER_MIN gets a plain warning (Scenes Toolkit's handshake). validate.sh
   // checks this, the .py and the .yml agree.
-  const PLUGIN_VERSION = "3.0.1";
+  const PLUGIN_VERSION = "3.0.2";
   // The suite runtime (audit 2026-11-03, scripts/shared/suiteRuntime.js): the one
   // toast, the keyboard owner, GraphQL with a timeout, "ago" and the route signal.
   const RT = suiteRuntime({ id: PLUGIN_ID });
