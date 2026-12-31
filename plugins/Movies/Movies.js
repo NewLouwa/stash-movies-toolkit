@@ -2097,16 +2097,26 @@
   window.addEventListener("beforeunload", (ev) => {
     if (S.run && S.run.here && !S.run.finishedAt) { ev.preventDefault(); ev.returnValue = ""; }
   });
+  // The worker can finish before runPluginTask returns. Never write a stale
+  // settings snapshot after dispatch. The queue description survives reloads.
+  async function enqueuePlan(plan, initial) {
+    const description = "Movies Toolkit · " + plan.label + " [" + plan.id + "]";
+    await updateConfig((mine) => ({ ...mine, run: JSON.stringify(initial), runStop: "", runJob: description }));
+    const d = await gql(`mutation ($p: ID!, $t: String!, $a: Map, $desc: String!) {
+      runPluginTask(plugin_id: $p, task_name: $t, args_map: $a, description: $desc) }`,
+      { p: PLUGIN_ID, t: TASK_NAME, a: { mode: "run", plan: JSON.stringify(plan) }, desc: description });
+    return String(d.runPluginTask || "");
+  }
+  function queuedRun(queue, job) {
+    return !!job && (queue || []).some((j) => String(j.id) === job ||
+      (job.startsWith("Movies Toolkit · ") && String(j.description || "").endsWith(job)));
+  }
   async function runBackground(kind, jobs, opts, label) {
     if (runActive()) { S.msg = "Another background job is running: wait for it to finish, or stop it."; render(); return; }
     const plan = { id: `r${Date.now()}`, kind, label, opts, jobs, batch: `b${Date.now()}` };
     S.sheet = null; S.msg = "";
     try {
-      await updateConfig((mine) => ({ ...mine, run: JSON.stringify({ ...blankRun(label, jobs.length, false), id: plan.id, batch: plan.batch }), runStop: "", runJob: "" }));
-      const d = await gql(`mutation ($p: ID!, $t: String!, $a: Map) { runPluginTask(plugin_id: $p, task_name: $t, args_map: $a) }`,
-        { p: PLUGIN_ID, t: TASK_NAME, a: { mode: "run", plan: JSON.stringify(plan) } });
-      const job = d && d.runPluginTask ? String(d.runPluginTask) : "";
-      await updateConfig((mine) => ({ ...mine, runJob: job }));
+      const job = await enqueuePlan(plan, { ...blankRun(label, jobs.length, false), id: plan.id, batch: plan.batch });
       S.run = { ...blankRun(label, jobs.length, false), id: plan.id, job, batch: plan.batch };
       setPref("runSeen", "");
       for (const j of jobs) S.look.delete(j.cand.key);
@@ -2124,11 +2134,7 @@
     S.sheet = null; S.msg = "";
     const blank = { ...blankRun(label, list.length, false), kind: "scan", found: 0, byname: 0, pick: 0, notfound: 0 };
     try {
-      await updateConfig((mine) => ({ ...mine, run: JSON.stringify({ ...blank, id: plan.id }), runStop: "", runJob: "" }));
-      const d = await gql(`mutation ($p: ID!, $t: String!, $a: Map) { runPluginTask(plugin_id: $p, task_name: $t, args_map: $a) }`,
-        { p: PLUGIN_ID, t: TASK_NAME, a: { mode: "run", plan: JSON.stringify(plan) } });
-      const job = d && d.runPluginTask ? String(d.runPluginTask) : "";
-      await updateConfig((mine) => ({ ...mine, runJob: job }));
+      const job = await enqueuePlan(plan, { ...blank, id: plan.id });
       S.run = { ...blank, id: plan.id, job };
       setPref("runSeen", "");
       setTimeout(pollRun, 1500);
@@ -2146,7 +2152,7 @@
   async function pollRun() {
     clearTimeout(pollTimer);
     let d;
-    try { d = await gql(`{ configuration { plugins(include: ["${PLUGIN_ID}"]) } jobQueue { id status } }`); }
+    try { d = await gql(`{ configuration { plugins(include: ["${PLUGIN_ID}"]) } jobQueue { id status description } }`); }
     catch (_) { const ms = pollRetryMs(++pollFails, pollAway(), POLL_AWAY); pollSlow = ms >= POLL_AWAY; pollTimer = setTimeout(pollRun, ms); return; }
     pollFails = 0;
     const mine = await SD.read(d?.configuration?.plugins?.[PLUGIN_ID] || {});
@@ -2154,7 +2160,7 @@
     try { st = mine.run ? JSON.parse(mine.run) : null; } catch (_) {}
     if (!st) return;
     const job = String(mine.runJob || "");
-    const alive = !!job && (d.jobQueue || []).some((j) => String(j.id) === job);
+    const alive = queuedRun(d.jobQueue, job);
     const asked = !!(S.run && S.run.id === st.id && S.run.stopAsked);
     S.run = { ...st, here: false, job, stopAsked: asked || mine.runStop === st.id };
     // 1.8.0 (audit 2026-11-10): this repair's failure was swallowed; now in the console and said once per run
@@ -3425,14 +3431,14 @@
     }
     const picks = R.results.filter((x) => x.status === "skipped" && /pick/.test(x.why));
     const fails = R.results.filter((x) => x.status === "failed");
-    const notes = R.results.filter((x) => x.status === "done" && x.why);
-    const how = R.lost ? uiText("stopped unexpectedly", "arrêt inattendu") : R.stopped ? "stopped" : !R.done && (R.failed || R.skipped) ? uiText("nothing done", "aucun changement") : R.failed ? uiText("finished, with problems", "terminé avec des erreurs") : "finished";
+    const notes = R.results.filter((x) => x.why && (x.status === "done" || (x.status === "skipped" && !picks.includes(x))));
+    const how = R.lost ? uiText("final status unavailable", "bilan indisponible") : R.stopped ? "stopped" : !R.done && (R.failed || R.skipped) ? uiText("nothing done", "aucun changement") : R.failed ? uiText("finished, with problems", "terminé avec des erreurs") : "finished";
     // 1.8.0 (audit 2026-11-10): where the card says History can undo it, the Undo is right there (click again, as in History)
     const ub = R.done && R.batch && (S.log || []).some((b) => b.id === R.batch && !b.undone);
     const undoBtn = ub ? ` <button class="mv-link" data-undo="${esc(R.batch)}">${S.armed === R.batch ? uiText("Click again to undo", "Clique à nouveau pour annuler") : uiText("Undo", "Annuler")}</button>` : "";
     return `<div class="mv-card mv-run mv-runend"><div class="mv-ch">${ic(R.lost || (R.failed && !R.done) ? "x" : "check")}<b>${esc(R.label)}: ${how}</b>
         <span class="mv-grow"></span><button class="mv-x" data-act="dismissrun" aria-label="${uiText("Dismiss", "Fermer")}">${ic("x")}</button></div>
-      <div class="mv-note">${counts}${R.lost ? `. The task stopped. What was done is kept.${undoBtn}` : R.done ? `. History can undo it.${undoBtn}` : ". Nothing changed."}</div>
+      <div class="mv-note">${R.lost ? uiText("Check Activity and linked scenes before retrying.", "Vérifie l’activité et les scènes liées avant de réessayer.") : counts}${R.lost ? undoBtn : R.done ? `. History can undo it.${undoBtn}` : ". Nothing changed."}</div>
       ${picks.length ? `<div class="mv-line">${plural(picks.length, "movie")} ${uiText("need your pick.", "à départager.")} <button class="mv-btn mv-sm" data-act="showpicks">${uiText("Show them", "Voir la liste")}</button></div>` : ""}
       ${fails.length ? `<details class="mv-det"><summary>${plural(fails.length, "movie")} failed</summary>${fails.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}
       ${notes.length ? `<details class="mv-det"><summary>${plural(notes.length, "note")}</summary>${notes.slice(0, 30).map((x) => `<div class="mv-note">${esc(x.title)}: ${esc(x.why)}</div>`).join("")}</details>` : ""}</div>`;
@@ -3541,6 +3547,15 @@
     const items = sheetItems(), kind = S.sheet.kind, opts = { ...S.sheet.opts, scrapeScenes: S.sheet.opts.scrapeScenes && !!(S.setup && S.setup.tpdbKey) };
     const jobs = items.map((c) => jobFor(c, kind));
     if (!items.length) return;
+    const pending = kind === "make" && jobs.find(({ look, cand }) =>
+      look?.choices?.length && !look.movie && !look.scraped && !look.pick && !cand.pick);
+    if (pending) {
+      S.sheet = null;
+      S.msg = pending.cand.title + " · " + uiText("Choose an edition or select “None of these editions” before creating the movie.",
+        "Choisis une édition ou « Aucune de ces éditions » avant de créer le film.");
+      render();
+      return;
+    }
     const label = kind === "make" ? `${uiText("Making", "Création")} ${plural(items.length, "movie")}` : `${uiText("Filling in", "Complément")} ${plural(items.length, "movie")}`;
     // returned so the hub's quick action can wait for the start
     return where === "bg" ? runBackground(kind, jobs, opts, label) : runHere(kind, jobs, opts, label);

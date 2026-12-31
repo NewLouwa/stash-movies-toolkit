@@ -3599,7 +3599,9 @@ def run_busy(mine, queue):
     job = str(mine.get("runJob") or "")
     if not isinstance(r, dict) or r.get("finishedAt") or not job:
         return ""
-    if not any(str((j or {}).get("id")) == job for j in queue or []):
+    if not any(str((j or {}).get("id")) == job or
+               (job.startswith("Movies Toolkit · ") and str((j or {}).get("description") or "").endswith(job))
+               for j in queue or []):
         return ""
     return "Another Movies Toolkit job is running: wait for it to finish, or stop it on its page."
 
@@ -3683,7 +3685,7 @@ def scan_here(st, again=False):
     ours runs; nothing to scan is an answer, not an error."""
     mine = st.config()
     try:
-        queue = (st.q("{ jobQueue { id status } }") or {}).get("jobQueue") or []
+        queue = (st.q("{ jobQueue { id status description } }") or {}).get("jobQueue") or []
     except Exception:
         queue = []
     busy = run_busy(mine, queue)

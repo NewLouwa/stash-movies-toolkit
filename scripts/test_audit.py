@@ -11,6 +11,18 @@ M = runpy.run_path(str(Path(__file__).resolve().parents[1] / "plugins/Movies/Mov
 URL = "https://theporndb.net/movies/example-series-2"
 
 
+class QueueTests(unittest.TestCase):
+    def test_queue_reference(self):
+        desc = "Movies Toolkit · Scan [r123]"
+        queue = [dict(id="834", description="Running plugin task: "+desc)]
+        for ref in ("834", desc):
+            settings = dict(run='{"id":"r123"}', runJob=ref)
+            self.assertTrue(M["run_busy"](settings, queue))
+            self.assertFalse(M["run_busy"](settings, [dict(id="835", description=desc+"x")]))
+            settings["run"] = '{"finishedAt":42}'
+            self.assertFalse(M["run_busy"](settings, queue))
+
+
 class Library:
     def __init__(self, path):
         self.plugin_dir = path
